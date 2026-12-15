@@ -33,7 +33,7 @@ Or clone the repository:
 ```bash
 git clone https://github.com/dnobrega/fieldline-tracing-proto.git
 cd fieldline-tracing-proto
-pip install -e .
+pip install -e ".[test]"
 ```
 Requires Python ≥ 3.10.
 
