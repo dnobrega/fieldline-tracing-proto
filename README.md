@@ -5,8 +5,8 @@ The package supports fixed-step midpoint RK2 and adaptive Dormand–Prince
 RK45, nonuniform coordinate axes, periodic boundaries, and explicit exits
 at open faces. It also provides scalar sampling and diagnostics along traces.
 
-**Author:** Daniel Nóbrega-Siverio (Université Paris-Saclay, CEA, AIM; Rosseland
-Centre for Solar Physics, University of Oslo).
+**Author:** 
+- Daniel Nóbrega-Siverio (Université Paris-Saclay, CEA, AIM; Rosseland Centre for Solar Physics, University of Oslo).
 
 **Contributors:**
 
