@@ -363,7 +363,9 @@ def trace_field_lines(
         else np.empty(0, dtype=np.int64)
     )
     settings = dict(
-        algorithm_revision="xyz-flat-boundary-v3",
+        algorithm_revision="xyz-flat-normal-v4"
+        if method == "rk45"
+        else "xyz-flat-boundary-v3",
         grid_bounds=[[float(g[0]), float(g[-1])] for g in grids],
         field_order="xyz",
         input_field_order=field_order,

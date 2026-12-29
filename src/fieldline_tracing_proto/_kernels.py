@@ -239,6 +239,101 @@ def _project_face(Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Bmin, Tx, Ty, Tz, p,
     return (x, y, z), okx and oky and okz
 
 
+# Smallest normal component for a terminal step in the normal coordinate.
+# Accuracy is set by the embedded error and arc checks; see docs/RK45.md.
+_MIN_NORMAL = 0.01
+
+
+@njit(cache=True)
+def _normal_exit(
+    Bx,
+    By,
+    Bz,
+    Xg,
+    Yg,
+    Zg,
+    Fl,
+    Un,
+    Inv,
+    Per,
+    Bmin,
+    Tx,
+    Ty,
+    Tz,
+    p,
+    k1,
+    sign,
+    scales,
+    stages,
+    point,
+    axis,
+    face,
+    trial,
+):
+    """Use the outgoing coordinate as independent variable (Henon method).
+
+    Replace its slot in the state by positive arc length. With u = B/|B|
+    and normal coordinate q, dx_i/dq = u_i/u_q and ds/dq = sign/u_q.
+    A zero length requests the ordinary arc-length trial from unchanged p.
+    """
+    dq = face - p[axis]
+    v = k1
+    arc = 0.0
+    for stage in range(7):
+        if stage:
+            for i in range(3):
+                delta = 0.0
+                for j in range(stage):
+                    delta += _DP_A[stage, j] * stages[j, i]
+                if i == axis:
+                    arc = dq * delta
+                    point[i] = (
+                        face
+                        if stage >= 5
+                        else p[i] + dq * (0.0, 0.2, 0.3, 0.8, 8 / 9, 1.0, 1.0)[stage]
+                    )
+                else:
+                    point[i] = p[i] + dq * delta
+            ux, uy, uz, status = _rhs_xyz_flat(
+                Bx,
+                By,
+                Bz,
+                Xg,
+                Yg,
+                Zg,
+                Fl,
+                Un,
+                Inv,
+                Per,
+                Bmin,
+                Tx,
+                Ty,
+                Tz,
+                point[0],
+                point[1],
+                point[2],
+            )
+            v = (ux, uy, uz)
+            if status or abs(v[axis]) < _MIN_NORMAL or v[axis] * k1[axis] <= 0:
+                return 0.0, stage
+        for i in range(3):
+            stages[stage, i] = (sign if i == axis else v[i]) / v[axis]
+    if not 0 < arc <= trial:
+        return 0.0, 6
+    # Require both transverse errors and the arc error to pass on
+    # the strictest spatial scale, even on anisotropic meshes.
+    scale = min(scales[0], scales[1], scales[2])
+    error = 0.0
+    for i in range(3):
+        e = 0.0
+        for j in range(7):
+            e += _DP_E[j] * stages[j, i]
+        error += (dq * e / scale) ** 2
+    if error <= 0.01:
+        return arc, 6
+    return 0.0, 6
+
+
 @njit(cache=True, forceinline=True)
 def _rk45_trial_flat(
     Bx,
@@ -851,7 +946,60 @@ def _branch_flat(
         if adaptive and trial < minh and not face_limited and trial < maxL - length:
             code = EXIT_STEP_UNDERFLOW
             break
-        if adaptive:
+        normal_arc = 0.0
+        if (
+            adaptive
+            and face_limited
+            and face_code
+            and face_h > tol
+            and attempts + 1 < maxtries
+        ):
+            axis = 2 - (face_code - 1) // 2
+            # Unit speed excludes competing faces beyond the arc budget.
+            isolated = abs(k1[axis]) >= _MIN_NORMAL
+            for i in range(3):
+                if i != axis and not Fl[i]:
+                    isolated &= min(p[i] - Lo[i], Hi[i] - p[i]) > trial
+            if isolated:
+                face = Hi[axis] if face_code % 2 == 0 else Lo[axis]
+                normal_arc, extra = _normal_exit(
+                    Bx,
+                    By,
+                    Bz,
+                    Xg,
+                    Yg,
+                    Zg,
+                    Fl,
+                    Un,
+                    Inv,
+                    Per,
+                    Bmin,
+                    Tx,
+                    Ty,
+                    Tz,
+                    p,
+                    k1,
+                    sign,
+                    scales,
+                    stages,
+                    point_work,
+                    axis,
+                    face,
+                    trial,
+                )
+                if normal_arc == 0.0:
+                    nfev += extra
+                    attempts += 1
+                    rejected += 1
+                    if attempts >= maxtries:
+                        code = EXIT_MAX_ATTEMPTS
+                        break
+        if normal_arc > 0.0:
+            trial = normal_arc
+            point = (point_work[0], point_work[1], point_work[2])
+            end, error, status, calls = k1, 0.0, 0, 6
+            fraction, event, endpoint = 1.0, face_code, point
+        elif adaptive:
             point, end, error, status, calls, fraction, event, endpoint = (
                 _rk45_trial_flat(
                     Bx,
