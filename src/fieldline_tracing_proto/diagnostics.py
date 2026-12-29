@@ -373,8 +373,8 @@ def _compute_one_line_diagnostics(
             numerator_s += sfl[idx] * w
             numerator_z += zfl[idx] * w
 
-    integral[iline] = I
-    integral_abs[iline] = Iabs
+    integral[iline] = I if Lvalid > 0 else nan
+    integral_abs[iline] = Iabs if Lvalid > 0 else nan
 
     if Iabs > eps:
         cancellation[iline] = abs(I) / Iabs
@@ -420,7 +420,7 @@ def _compute_one_line_diagnostics(
         mean[iline] = nan
         mean_abs[iline] = nan
 
-    if maxabs >= 0.0:
+    if Lvalid > 0 and maxabs >= 0.0:
         max_abs[iline] = maxabs
         s_at_max_abs[iline] = smax
         z_at_max_abs[iline] = zmax

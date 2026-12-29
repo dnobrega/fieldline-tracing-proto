@@ -86,6 +86,17 @@ def integrate_storage(
     capacity = min(required, 256 if buffer_points is None else int(buffer_points))
     pointbytes = 3 * dtype.itemsize + 8
     budget = int(memory_limit_mb * 1024**2)
+    # Amortize exact retries on large adaptive batches only when the
+    # larger rows preserve the full target block under the same budget.
+    target = min(n, requested)
+    larger = min(required, 640)
+    if (
+        buffer_points is None
+        and options[0] != 0
+        and target >= 128
+        and (2 * larger + 1) * pointbytes * target <= budget
+    ):
+        capacity = larger
     rowbytes = (2 * capacity + 1) * pointbytes
     minimum = min(n, requested, 16 * threads)
     # RK2's fixed budget is useful when full rows still keep enough workers.
@@ -214,6 +225,8 @@ def integrate_storage(
         )
         for axis in range(4):
             parts[axis].append(vectors[axis])
+        # Drop the old tuple before allocating the next block.
+        del buffers
         begin = end
         # Learn from common overflows, retaining small buffers for rare outliers.
         if len(ids) > 0.05 * size and begin < n:

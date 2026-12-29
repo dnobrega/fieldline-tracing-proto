@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 (unreleased)
+
+- Recover outward-rounded float32 samples along matching open faces.
+- Report scalar output overflow with code 9 and return NaN diagnostics
+  when a line has no valid interval.
+- Release branch buffers before allocating the next block and reduce
+  RK45 retries for large batches with sufficient buffer space.
+- Document weak-field limitations and recommended convergence checks.
+  RK2 and RK45 integration rules are unchanged.
+
 ## 0.2.0
 
 First public version of Fieldline Tracing Proto.

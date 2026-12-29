@@ -82,9 +82,9 @@ The caller is responsible for supplying co-located field components and
 coordinates consistent with their locations.
 
 **Indexing.** Arrays have shape `(nx, ny, nz)` and are accessed as
-`arr[i, j, k]`. Coordinates are 1D, finite and strictly monotonic.
+`arr[i, j, k]`. Coordinates are 1D, finite and strictly increasing.
 
-**Arrays type.** Both C and Fortran layouts are supported.
+**Array layout.** Both C and Fortran layouts are supported.
 
 ## Warnings
 
@@ -92,7 +92,9 @@ coordinates consistent with their locations.
 Results depend on mesh resolution, seed placement, and integration controls.
 Check convergence for shallow contacts, near magnetic nulls and separatrices,
 and when interpreting connectivity. The field direction is undefined at a
-null. Use nearby seeds for neighborhood studies.
+null. Use nearby seeds for neighborhood studies. Prefer RK45 near nulls
+and separatrices. Read the [weak-field guidance](docs/RK45.md#tracing-near-magnetic-nulls)
+before interpreting connectivity or arc lengths.
 
 - `compute_local_winding` estimates relative rotation under a chosen line
 correspondence and frame. Treat it as a proxy. Physical torsion requires

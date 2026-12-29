@@ -18,7 +18,7 @@ from .tracing import (
 )
 from .winding import LocalWindingResult, compute_local_winding
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "LineDiagnosticsResult",

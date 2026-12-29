@@ -45,7 +45,7 @@ jobs:
           python -m venv --system-site-packages "$RUNNER_TEMP/wheel-check"
           "$RUNNER_TEMP/wheel-check/bin/python" -m pip install --no-deps --force-reinstall dist/*.whl
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/wheel-check/bin/python" -I -c 'import sys; from pathlib import Path; import fieldline_tracing_proto as p; assert Path(p.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()); assert p.__version__ == "0.2.0"'
+          "$RUNNER_TEMP/wheel-check/bin/python" -I -c 'import sys; from pathlib import Path; import fieldline_tracing_proto as p; assert Path(p.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()); assert p.__version__ == "0.2.1"'
       - uses: actions/upload-artifact@v6
         with:
           name: distributions-${{ matrix.os }}-python-${{ matrix.python }}

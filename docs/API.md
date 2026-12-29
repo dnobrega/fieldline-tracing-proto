@@ -21,7 +21,9 @@ The method defaults to RK2. `ds` is a fixed RK2 step or initial RK45 step.
 controls (`rtol`, `atol`, `min_step`, `max_step`, `max_attempts`, `error_scale`),
 whose sentinels are None. `max_step_cells` is also adaptive-only.
 See [RK45](RK45.md) for adaptive defaults.
-`bmin=1e-12` stops normalized tracing at weak fields.
+`bmin=1e-12` checks field strength at discrete evaluations. It cannot
+guarantee detection of a threshold crossing between stages.
+See [tracing near magnetic nulls](RK45.md#tracing-near-magnetic-nulls).
 
 Omitted X/Y flags still resolve to True (Z defaults False), but omission or
 period inference emits `PeriodicInferenceWarning`. Set flags and physical
@@ -44,11 +46,15 @@ returns (including full wrapped periods) retain their nonzero arc. It is a step 
 ## Storage
 
 `storage="auto"` uses bounded branch buffers and compiled block compaction.
-With `buffer_points=None`, RK45 starts with up to 256 saved points per branch,
-independent of a large max_steps safety limit. RK2 may reserve its full fixed
+With `buffer_points=None`, RK45 normally starts with up to 256 saved
+points per branch. For a target block of at least 128 seeds it starts
+with up to 640 if the full target block still fits the buffer budget.
+The target is the smaller of the requested block size and the seed count.
+This trades temporary memory for fewer repeated integrations on long lines.
+RK2 may reserve its full fixed
 budget if the memory bound still accommodates at least the selected minimum
 parallel batch; otherwise it also starts optimistically. Explicit positive
-`buffer_points` fixes the initial capacity, capped by the step/stride budget.
+`buffer_points` sets the initial capacity, capped by the step/stride budget.
 
 A full buffer is an **internal retry**, never an interpolation exit. Only seeds
 that overflow are retraced using exact count/fill storage. Common overflows
@@ -87,7 +93,8 @@ integration; total integration evaluation work is twice that value.
 `endpoints_minus/plus` retain float64 endpoint positions and
 `exit_faces_minus/plus` give absolute face codes or 0 for other terminations.
 `settings_json` records conventions, layout, actual storage mode and controls,
-not the field, grids or data provenance. Preserve those separately.
+including grid bounds since 0.2.1. It omits field values, full grids and
+data provenance. Preserve those separately.
 `ragged_to_padded` returns four `(nlines,max_points)` matrices; s stays float64.
 
 `save_trace_npz(..., compressed=True)` writes schema 3 without pickle.
@@ -117,13 +124,18 @@ periods and output dtype default to trace metadata/precision. Explicit flag
 or period disagreement warns. Legacy metadata without periods uses the old
 repeated-endpoint convention. Work positions/grids stay float64. Invalid
 samples use `bad_value=np.nan` and a nonzero `codes_all` entry.
+A value outside the finite float32 range receives code 9 for float32 output.
 `exact_anchors=True` restores float64 seed/endpoint metadata when the float32
 stored coordinate still equals that metadata rounded to float32. This prevents
 an exact face such as z=1.1 rounding just outside the scalar domain and losing
-a valid terminal interval. Edited coordinates are respected; trace arrays are
-never modified. `exact_anchors=False` samples literal stored positions instead.
-Only available anchors are recovered; interior trajectory storage precision is
-not reconstructed. Exact-face claims refer to float64 endpoint metadata;
+a valid terminal interval. For traces with stored grid bounds, the same
+option also restores an exterior float32 coordinate exactly equal to a
+rounded open face when both axis bounds match the tracing domain. This
+includes interior samples along the face. An edit to that same rounded
+value is indistinguishable from storage rounding. Trace arrays are never
+modified. Use `exact_anchors=False` for literal stored positions.
+Older files without bounds only support anchor recovery.
+Exact-face claims refer to float64 endpoint metadata;
 saved float32 coordinates retain their output rounding.
 
 `ScalarSampleResult.get_values/get_codes` return per-line views.

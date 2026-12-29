@@ -353,6 +353,7 @@ def trace_field_lines(
     )
     settings = dict(
         algorithm_revision="xyz-flat-boundary-v3",
+        grid_bounds=[[float(g[0]), float(g[-1])] for g in grids],
         field_order="xyz",
         input_field_order=field_order,
         array_order=array_order,

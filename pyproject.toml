@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fieldline-tracing-proto"
-version = "0.2.0"
+version = "0.2.1"
 description = "Magnetic field-line tracing on Cartesian grids with RK2 and adaptive RK45"
 readme = "README.md"
 license = "BSD-3-Clause"

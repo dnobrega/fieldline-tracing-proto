@@ -171,6 +171,17 @@ def sample_scalar_on_lines(
         for a in coordinates
     ]
     if restore:
+        # Only repair outward rounding on a known, unchanged open face.
+        # Do this before restoring anchors so their float64 metadata wins.
+        bounds = settings.get("grid_bounds")
+        if bounds is not None:
+            for axis, (grid, active) in enumerate(zip(grids, flags)):
+                if active or settings.get(
+                    ("periodic_x", "periodic_y", "periodic_z")[axis]
+                ):
+                    continue
+                if bounds[axis] == [grid[0], grid[-1]]:
+                    _repair_open_faces(points[axis], grid[0], grid[-1])
         starts = np.asarray(result.line_start, dtype=np.int64)
         counts = np.asarray(result.line_count, dtype=np.int64)
         indices = np.asarray(seed_index, dtype=np.int64)
@@ -371,8 +382,23 @@ def _sample_scalar_all_parallel(
             (periods[0], periods[1], periods[2]),
             (tx, ty, tz),
         )
+        if ok and values.itemsize == 4 and abs(value) > np.finfo(np.float32).max:
+            ok, code = False, EXIT_NAN
         values[i] = value if ok else bad
         codes[i] = code
+
+
+@njit(cache=True)
+def _repair_open_faces(points, lo, hi):
+    lower, upper = np.float64(np.float32(lo)), np.float64(np.float32(hi))
+    if lower >= lo and upper <= hi:
+        return
+    for i in range(len(points)):
+        q = points[i]
+        if q < lo and q == lower and np.isfinite(q):
+            points[i] = lo
+        elif q > hi and q == upper and np.isfinite(q):
+            points[i] = hi
 
 
 @njit(cache=True, forceinline=True)
