@@ -522,7 +522,7 @@ def _one_sided_cell(g, p, velocity, active, uniform, inverse, period, table):
 
 
 @njit(cache=True)
-def _face_component(a, ix, iy, iz, tx, ty, tz, dx, dy, dz, u):
+def _face_component(a, ix, iy, iz, tx, ty, tz, dx, dy, dz, u, small):
     """One-sided trilinear curvature and cancellation in the normal field."""
     jx = ix + 1 if ix + 1 < a.shape[0] else 0
     jy = iy + 1 if iy + 1 < a.shape[1] else 0
@@ -549,7 +549,7 @@ def _face_component(a, ix, iy, iz, tx, ty, tz, dx, dy, dz, u):
     # Input quantization is distinct from roundoff in the float64 stencil.
     # At a node a small, nonzero stored value still has a resolvable sign.
     eps = np.finfo(np.float64).eps
-    input_eps = np.finfo(a.dtype).eps
+    input_eps = np.finfo(np.float32).eps if small else eps
     uncertain = (
         np.isfinite(normal)
         and np.isfinite(amplitude)
@@ -581,7 +581,7 @@ def _face_component(a, ix, iy, iz, tx, ty, tz, dx, dy, dz, u):
 
 @njit(cache=True)
 def _initial_face_exit(
-    Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Tx, Ty, Tz, p, u, sign, Lo, Hi
+    Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Tx, Ty, Tz, p, u, sign, Lo, Hi, small
 ):
     """Resolve boundary starts using one-sided local curvature.
 
@@ -618,7 +618,7 @@ def _initial_face_exit(
             0.0 if axis == 2 else u[2],
         )
         curvature, noise, uncertain = _face_component(
-            a, ix, iy, iz, tx, ty, tz, dx, dy, dz, planar
+            a, ix, iy, iz, tx, ty, tz, dx, dy, dz, planar, small
         )
         if (
             (normal == 0 or uncertain)
@@ -765,6 +765,7 @@ def _branch_flat(
                 sign,
                 Lo,
                 Hi,
+                small,
             )
             if initial_exit:
                 code = initial_exit

@@ -9,6 +9,9 @@
   RK45 retries for large batches with sufficient buffer space.
 - Document weak-field limitations and recommended convergence checks.
   RK2 and RK45 integration rules are unchanged.
+- Avoid widening float32 volumes when RK45 output is float64 and the
+  default array options are used. Results are unchanged; settings record
+  `field_dtype`.
 
 ## 0.2.0
 

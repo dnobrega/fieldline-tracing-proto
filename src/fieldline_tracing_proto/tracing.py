@@ -215,7 +215,18 @@ def trace_field_lines(
     dtype = np.dtype(dtype)
     if dtype not in (np.dtype("float32"), np.dtype("float64")):
         raise ValueError("dtype must be float32 or float64.")
-    arrays = [prepare_array(a, dtype, array_order) for a in fields_in]
+    # Interpolation weights and the one-sided face stencil already promote
+    # every sample to float64. Avoid widening three entire volumes up front.
+    field_dtype = dtype
+    if (
+        method == "rk45"
+        and field_layout == "preserve"
+        and array_order == "K"
+        and dtype == np.dtype("float64")
+        and all(a.dtype == np.dtype("float32") for a in fields_in)
+    ):
+        field_dtype = np.dtype("float32")
+    arrays = [prepare_array(a, field_dtype, array_order) for a in fields_in]
     if field_layout not in ("preserve", "interleaved"):
         raise ValueError("Unknown field_layout.")
     if field_layout == "interleaved":
@@ -378,6 +389,7 @@ def trace_field_lines(
         periodic_flags_defaulted=defaulted,
         warn_periodic=bool(warn_periodic),
         dtype=str(dtype),
+        field_dtype=str(field_dtype),
         arc_dtype="float64",
         bmin=float(bmin),
         rtol=rtol,
