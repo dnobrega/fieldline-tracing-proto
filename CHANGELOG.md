@@ -2,6 +2,9 @@
 
 ## 0.3.0 (unreleased)
 
+- Add opt-in RK45 `step_controller="damped"` to slow step growth after
+  error rejections. The standard controller remains the default.
+
 - Increase automatic batch size when save_stride >= max_steps. Explicit
   block sizes, buffer limits and trajectory defaults are unchanged.
 

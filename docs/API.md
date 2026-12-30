@@ -34,7 +34,8 @@ to field-line tracing only. Scalar sampling uses the general stencil.
 The method defaults to RK2. `ds` is a fixed RK2 step or initial RK45 step.
 `max_steps` and `max_length` bound each branch. RK2 rejects explicit adaptive
 controls (`rtol`, `atol`, `min_step`, `max_step`, `max_attempts`, `error_scale`),
-whose sentinels are None. `max_step_cells` is also adaptive-only.
+whose sentinels are None. `max_step_cells` and `step_controller` also require RK45.
+The resolved controller name is recorded in `settings_json` for RK45.
 See [RK45](RK45.md) for adaptive defaults.
 `bmin=1e-12` checks field strength at discrete evaluations. It cannot
 guarantee detection of a threshold crossing between stages.

@@ -328,3 +328,58 @@ def test_no_arc_length_progress():
 def test_rk2_rejects_nondefault_adaptive_controls():
     with pytest.raises(ValueError, match="Adaptive controls"):
         run(method="rk2", rtol=1e-6)
+
+
+def test_step_controller_validation_and_default():
+    for invalid in ("pi", 1, True):
+        with pytest.raises(ValueError, match="step_controller"):
+            run(step_controller=invalid)
+    with pytest.raises(ValueError, match="Adaptive controls"):
+        run(method="rk2", step_controller="damped")
+    default = run()
+    standard = run(step_controller="standard")
+    assert json.loads(default.settings_json)["step_controller"] == "standard"
+    for name, value in vars(default).items():
+        if isinstance(value, np.ndarray):
+            np.testing.assert_array_equal(value, getattr(standard, name))
+
+
+@pytest.mark.parametrize("storage", ["single_pass", "two_pass"])
+def test_damped_recovery_on_piecewise_linear_shear(storage):
+    # dx/dz is piecewise linear, so its trapezoid integral is exact.
+    g = np.linspace(-1, 1, 33)
+    slope = np.cos(9 * g) * 0.3
+    a = np.ones((33, 33, 33))
+    r = trace_field_lines(
+        a * slope,
+        a * 0,
+        a,
+        g,
+        g,
+        g,
+        [[0.0, 0.0, 0.0]],
+        0.4,
+        2000,
+        method="rk45",
+        step_controller="damped",
+        max_step=np.inf,
+        periodic_x=False,
+        periodic_y=False,
+        periodic_z=False,
+        rtol=1e-8,
+        atol=1e-11,
+        storage=storage,
+    )
+    assert json.loads(r.settings_json)["step_controller"] == "damped"
+    # The first oversized trial is rejected. FSAL recovery keeps the
+    # next step unchanged, then limits growth on this smooth segment.
+    i = r.seed_index[0]
+    steps = np.diff(r.sfl[i : i + 4])
+    np.testing.assert_allclose(steps[1:] / steps[:-1], [1.0, 1.2], rtol=1e-8)
+    dx = np.sum((slope[16:-1] + slope[17:]) * 0.5 * np.diff(g[16:]))
+    for side, sign, face in [("minus", -1, -1), ("plus", 1, 2)]:
+        assert getattr(r, "exit_code_" + side)[0] == face
+        assert getattr(r, "nrejected_" + side)[0] > 0
+        np.testing.assert_allclose(
+            getattr(r, "endpoints_" + side)[0], [sign * dx, 0, sign], atol=2e-6, rtol=0
+        )

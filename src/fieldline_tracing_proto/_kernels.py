@@ -1018,6 +1018,8 @@ def _branch_flat(
     last_unwrapped = p
     last_length = 0.0
     h = ds
+    recovery_steps = 4 if options[0] == 2 else 0
+    recovery = 0
     code = EXIT_MAX_STEPS
     after_rejection = False
     noise_floor = (
@@ -1297,6 +1299,7 @@ def _branch_flat(
         if adaptive and (not np.isfinite(error) or error > 1.0):
             rejected += 1
             h = trial * (max(0.2, 0.9 * error ** (-0.2)) if np.isfinite(error) else 0.2)
+            recovery = recovery_steps
             after_rejection = True
             if h < minh:
                 code = EXIT_STEP_UNDERFLOW
@@ -1483,6 +1486,11 @@ def _branch_flat(
             break
         if adaptive:
             factor = 5.0 if error == 0 else min(5.0, max(0.2, 0.9 * error ** (-0.2)))
+            # First acceptance already forbids growth. Limit the next
+            # three proposals while retaining the embedded error test.
+            if recovery:
+                recovery -= 1
+                factor = min(factor, 1.2)
             h = trial * (min(1.0, factor) if after_rejection else factor)
             after_rejection = False
         else:

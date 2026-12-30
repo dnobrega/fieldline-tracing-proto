@@ -156,12 +156,14 @@ def trace_field_lines(
     field_order="xyz",
     wrap_output=True,
     warn_periodic=True,
+    step_controller=None,
 ):
     """Trace native (nx,ny,nz) fields, preserving C/F layout by default.
 
     RK45's omitted max_step uses local mesh spacing, and rtol scales a fixed
     physical length (cell widths by default), never absolute coordinates.
     Explicit max_step=inf is an opt-out of the grid resolution safeguard.
+    RK45 step_controller="damped" limits regrowth after error rejections.
     Single-pass bounded blocks are used when they fit memory_limit_mb;
     storage='two_pass' provides a low-temporary-memory fallback.
     """
@@ -269,9 +271,18 @@ def trace_field_lines(
             max_step_cells,
             max_attempts,
             error_scale,
+            step_controller,
         )
     ):
         raise ValueError("Adaptive controls require method='rk45'.")
+    if method == "rk45":
+        if step_controller is None:
+            step_controller = "standard"
+        if not isinstance(step_controller, str) or step_controller not in (
+            "standard",
+            "damped",
+        ):
+            raise ValueError("step_controller must be 'standard' or 'damped'.")
     rtol = 1e-6 if rtol is None else float(rtol)
     atol = 1e-9 * spacing if atol is None else float(atol)
     min_step = (
@@ -333,7 +344,8 @@ def trace_field_lines(
     )
     options = np.array(
         [
-            method == "rk45",
+            # Kernel mode: fixed midpoint, standard RK45, damped RK45.
+            2 if step_controller == "damped" else int(method == "rk45"),
             float(ds),
             int(max_steps),
             # Larger strides all mean "only terminal saves". Keep the
@@ -420,6 +432,7 @@ def trace_field_lines(
         interpolation_path="binary_xy" if binary_xy else "general",
         arc_dtype="float64",
         bmin=float(bmin),
+        step_controller=step_controller,
         rtol=rtol,
         atol=atol,
         error_scale=list(map(float, scale)),
