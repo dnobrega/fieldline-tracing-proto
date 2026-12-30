@@ -81,8 +81,13 @@ def integrate_storage(
     n = len(seeds)
     threads = get_num_threads()
     balanced = seed_order == "balanced"
-    requested = max(128, 64 * threads) if block_size is None else int(block_size)
     required = (int(options[2]) + int(options[3]) - 1) // int(options[3])
+    # With one saved point per branch, larger batches amortize dispatch
+    # and spread long lines across workers without speculative row growth.
+    # Keep the existing target for trajectories, including small buffers
+    # which may grow on retry. The byte budget still caps every block.
+    per_thread = 4096 if required == 1 else 64
+    requested = max(128, per_thread * threads) if block_size is None else int(block_size)
     capacity = min(required, 256 if buffer_points is None else int(buffer_points))
     pointbytes = 3 * dtype.itemsize + 8
     budget = int(memory_limit_mb * 1024**2)

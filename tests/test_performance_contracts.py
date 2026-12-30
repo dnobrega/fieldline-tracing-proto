@@ -403,3 +403,48 @@ def test_exact_trace_anchors_prevent_rounding_outside_scalar_domain(dtype):
     r.zfl[-1] = 1.2
     edited = sample_scalar_on_lines(r, a * 2, g, g, g)
     assert edited.codes_all[-1] == 2
+
+
+@pytest.mark.parametrize("method", ["rk2", "rk45"])
+def test_endpoint_block_target_and_memory_limit(method, monkeypatch):
+    from fieldline_tracing_proto import _storage
+
+    monkeypatch.setattr(_storage, "get_num_threads", lambda: 2)
+    g = np.array([-1.0, 1.0])
+    a = np.ones((2, 2, 2))
+    seeds = np.zeros((8201, 3))
+    seeds[:, 0] = np.linspace(-0.9, 0.9, len(seeds))
+
+    def run(stride, expected, **kwargs):
+        result = trace_field_lines(
+            a * 0,
+            a * 0,
+            a,
+            g,
+            g,
+            g,
+            seeds,
+            0.5,
+            4,
+            method=method,
+            periodic_x=False,
+            periodic_y=False,
+            save_stride=stride,
+            dtype=np.float64,
+            **kwargs,
+        )
+        meta = json.loads(result.settings_json)
+        assert meta["effective_block_size"] == expected
+        assert meta["block_size"] == kwargs.get("block_size")
+        assert meta["peak_branch_buffer_bytes"] <= meta["memory_limit_mb"] * 1024**2
+        return result
+
+    auto = run(4, 8192)
+    for result in (
+        run(4, 128, block_size=128),
+        run(5, 1024, memory_limit_mb=96 * 1024 / 1024**2),
+    ):
+        for key, values in vars(auto).items():
+            if isinstance(values, np.ndarray):
+                np.testing.assert_array_equal(values, getattr(result, key))
+    run(3, 128, buffer_points=1)

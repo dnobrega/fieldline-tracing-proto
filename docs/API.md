@@ -80,8 +80,14 @@ a transition after an optimistic block is recorded as storage="mixed".
 Explicit "single_pass" retains optimistic blocks/retries and raises if even
 one requested row cannot fit. "two_pass" always uses exact count/fill.
 
-`block_size=None` requests max(128,64*Numba threads) seeds per block, subject
-to available seeds and `memory_limit_mb=64` MiB. Auto mode uses a minimum
+`block_size=None` targets 4096 seeds per active Numba thread when
+`save_stride >= max_steps` (at most one saved point per branch). This
+amortizes scheduling and compaction for endpoint maps. Other strides
+retain the target of 64 seeds per thread. Both targets have a floor of
+128 seeds before applying the available seed count and the branch buffer
+budget (`memory_limit_mb=64` MiB by default). For 18 threads these targets
+are 73728 and 1152, respectively. Check `effective_block_size` in
+`settings_json` for the largest block actually processed. Auto mode uses a minimum
 batch heuristic of min(available,requested,16*threads) before preferring exact
 storage. Explicit positive block_size overrides the target. These are workload
 heuristics, not guarantees of parallel efficiency. `seed_order="balanced"`

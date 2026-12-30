@@ -2,6 +2,9 @@
 
 ## 0.3.0 (unreleased)
 
+- Increase automatic batch size when save_stride >= max_steps. Explicit
+  block sizes, buffer limits and trajectory defaults are unchanged.
+
 - Specialize RK2 and RK45 interpolation on exact periodic binary XY grids
   with stretched open Z. Record the selected path in trace settings.
 
