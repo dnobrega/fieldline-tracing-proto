@@ -114,6 +114,7 @@ None. Old files retain old geometry and metadata; loading does not retrace them.
 | 11 | max_length |
 | 12 | step underflow/no representable progress |
 | 13 | max_attempts |
+| 14 | RK45 period-two stagnation, no exit face |
 
 Minus-branch codes are negative, plus-branch positive. Face metadata is unsigned.
 

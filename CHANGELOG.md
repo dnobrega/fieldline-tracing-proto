@@ -2,6 +2,9 @@
 
 ## 0.3.0 (unreleased)
 
+- Stop persistent subcell RK45 period-two oscillations with code 14.
+  Retain the last accepted endpoint and arc. RK2 is unchanged.
+
 - Finish isolated RK45 exits using Dormand–Prince in the coordinate
   normal to the face (Hénon 1982), with embedded control of the transverse
   and arc errors. This avoids most repeated step reductions near open faces.
@@ -14,7 +17,7 @@
   to reduce cancellation in the embedded error across derivative jumps.
 - Preserve closed returns after a resolved excursion even with a large
   constant coordinate and sparse output. Settings record
-  `xyz-flat-normal-v5` for RK45 and `xyz-flat-boundary-v4` for RK2.
+  `xyz-flat-normal-v6` for RK45 and `xyz-flat-boundary-v4` for RK2.
 - Add footpoint derivative regressions and a normal threshold sweep.
 
 ### Earlier changes since 0.2.0

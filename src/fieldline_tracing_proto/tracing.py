@@ -21,6 +21,7 @@ from .grid import (
     EXIT_MAX_LENGTH,
     EXIT_MAX_STEPS,
     EXIT_NAN,
+    EXIT_STAGNATION,
     EXIT_STEP_UNDERFLOW,
     EXIT_XMAX,
     EXIT_XMIN,
@@ -363,7 +364,7 @@ def trace_field_lines(
         else np.empty(0, dtype=np.int64)
     )
     settings = dict(
-        algorithm_revision="xyz-flat-normal-v5"
+        algorithm_revision="xyz-flat-normal-v6"
         if method == "rk45"
         else "xyz-flat-boundary-v4",
         grid_bounds=[[float(g[0]), float(g[-1])] for g in grids],
@@ -502,6 +503,7 @@ def exit_code_meaning(code: int) -> str:
         EXIT_MAX_LENGTH: "reached max_length",
         EXIT_STEP_UNDERFLOW: "adaptive step underflow",
         EXIT_MAX_ATTEMPTS: "reached max_attempts",
+        EXIT_STAGNATION: "period-two stagnation",
     }
     return f"{branch}: {meanings.get(abs(int(code)), 'unknown')}"
 

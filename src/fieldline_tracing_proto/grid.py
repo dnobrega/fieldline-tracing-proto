@@ -21,6 +21,7 @@ EXIT_INTERP_ERROR = 10
 EXIT_MAX_LENGTH = 11
 EXIT_STEP_UNDERFLOW = 12
 EXIT_MAX_ATTEMPTS = 13
+EXIT_STAGNATION = 14
 
 
 def is_uniform_grid(grid, rtol=None, atol=0.0):

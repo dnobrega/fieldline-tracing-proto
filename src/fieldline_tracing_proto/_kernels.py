@@ -13,6 +13,7 @@ from .grid import (
     EXIT_MAX_LENGTH,
     EXIT_MAX_STEPS,
     EXIT_NAN,
+    EXIT_STAGNATION,
     EXIT_STEP_UNDERFLOW,
     _apply_indices,
     _interpolation_stencil,
@@ -879,6 +880,23 @@ def _initial_face_exit(
 
 
 @njit(cache=True)
+def _cycle_count(previous, p, point, count, width):
+    """Count consecutive two-step returns in unwrapped float64 coordinates."""
+    chord2 = 0.0
+    return2 = 0.0
+    for i in range(3):
+        chord2 += (point[i] - p[i]) ** 2
+        return2 += (point[i] - previous[i]) ** 2
+    if not 0 < chord2 < 1.0e-6 * width * width:
+        return 0
+    # The first reversal starts a candidate. Require four subsequent
+    # returns within one percent of the most recent chord.
+    if count and return2 <= 1.0e-4 * chord2:
+        return count + 1
+    return 1
+
+
+@njit(cache=True)
 def _branch_flat(
     Bx,
     By,
@@ -938,6 +956,8 @@ def _branch_flat(
     laststep = 0
     lastp = _quantized(p, small)
     departed = False
+    previous = p
+    reversals = 0
     last_unwrapped = p
     last_length = 0.0
     h = ds
@@ -1323,6 +1343,19 @@ def _branch_flat(
         if point[0] == p[0] and point[1] == p[1] and point[2] == p[2]:
             code = terminal if terminal else EXIT_STEP_UNDERFLOW
             break
+        # FSAL already gives the directions at both ends of a successful
+        # arc step. Rejected trials and output sampling never enter the test.
+        if adaptive and not terminal:
+            if k1[0] * end[0] + k1[1] * end[1] + k1[2] * end[2] < -0.999:
+                width = _local_cap(
+                    Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Bmin, Tx, Ty, Tz, p
+                )
+                reversals = _cycle_count(previous, p, point, reversals, width)
+                previous = p
+                if reversals >= 5:
+                    terminal = EXIT_STAGNATION
+            else:
+                reversals = 0
         length = min(maxL, length + used)
         p = point
         nsteps += 1
