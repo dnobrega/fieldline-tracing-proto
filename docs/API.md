@@ -16,6 +16,21 @@ float64). `array_order="K"` preserves C/F/strided layouts; C/F can be requested.
 `(nx,ny,nz,3)` storage and exposes component views to the shared interpolator.
 It trades allocation/copy cost for locality; a speedup is workload dependent.
 
+Both tracing methods select an interpolation path automatically.
+`json.loads(result.settings_json)["interpolation_path"]` reports
+`binary_xy` for periodic X and Y axes that start at zero, have exact
+power-of-two spacing and a period of N times that spacing, with an open
+nonuniform Z axis. For example, 512 nodes at 0.0625 Mm with a 32 Mm
+period qualify. Other configurations use `general`, including nearly
+uniform axes with rounded nodes. No field transpose or resampling is
+required. Each path compiles separately on first use.
+
+The specialized path addresses horizontal cells directly, wraps the last
+neighbor to zero and uses a denser lookup table for Z. The vertical cell
+is checked against the actual nodes with a binary search fallback.
+The trilinear weights and their evaluation order are shared. This applies
+to field-line tracing only. Scalar sampling uses the general stencil.
+
 The method defaults to RK2. `ds` is a fixed RK2 step or initial RK45 step.
 `max_steps` and `max_length` bound each branch. RK2 rejects explicit adaptive
 controls (`rtol`, `atol`, `min_step`, `max_step`, `max_attempts`, `error_scale`),

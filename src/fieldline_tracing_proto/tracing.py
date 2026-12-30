@@ -97,6 +97,26 @@ def validate_inputs(bx, by, bz, xgrid, ygrid, zgrid, seeds) -> None:
         raise ValueError("seeds contains NaN/Inf.")
 
 
+def _use_binary_xy(flags, uniform, grids, inverse, periods):
+    # A uint8 flag array selects a separate Numba specialization.
+    # The generic path retains boolean flags, including for nearly uniform
+    # grids whose fractional indices need correction against actual nodes.
+    return (
+        flags == (True, True, False)
+        and uniform == (True, True, False)
+        and np.isfinite(grids[2][-1] - grids[2][0])
+        and all(
+            g[0] == 0.0
+            and np.isfinite(inv)
+            and inv > 0
+            and np.frexp(inv)[0] == 0.5
+            and period * inv == g.size
+            and np.array_equal(g * inv, np.arange(g.size))
+            for g, inv, period in zip(grids[:2], inverse[:2], periods[:2])
+        )
+    )
+
+
 def trace_field_lines(
     bx,
     by,
@@ -296,12 +316,16 @@ def trace_field_lines(
         raise ValueError("error_scale must contain positive physical lengths.")
     scales = np.asarray(atol + rtol * scale, dtype=np.float64)
     inverse = tuple(float(_inv_spacing(g)) for g in grids)
-    tables = tuple(lookup_table(g, u) for g, u in zip(grids, uniform))
+    binary_xy = _use_binary_xy(flags, uniform, grids, inverse, periods)
+    axis_modes = np.asarray(uniform, dtype=np.uint8 if binary_xy else np.bool_)
+    tables = tuple(
+        lookup_table(g, u, 16 if binary_xy else 2) for g, u in zip(grids, uniform)
+    )
     field = (
         *arrays,
         *grids,
         np.asarray(flags),
-        np.asarray(uniform),
+        axis_modes,
         np.asarray(inverse),
         np.asarray(periods),
         float(bmin),
@@ -393,6 +417,7 @@ def trace_field_lines(
         warn_periodic=bool(warn_periodic),
         dtype=str(dtype),
         field_dtype=str(field_dtype),
+        interpolation_path="binary_xy" if binary_xy else "general",
         arc_dtype="float64",
         bmin=float(bmin),
         rtol=rtol,

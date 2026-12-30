@@ -2,6 +2,9 @@
 
 ## 0.3.0 (unreleased)
 
+- Specialize RK2 and RK45 interpolation on exact periodic binary XY grids
+  with stretched open Z. Record the selected path in trace settings.
+
 - Stop persistent subcell RK45 period-two oscillations with code 14.
   Retain the last accepted endpoint and arc. RK2 is unchanged.
 

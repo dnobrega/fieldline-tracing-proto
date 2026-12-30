@@ -5,7 +5,8 @@ tuples. The scientific RK/event algorithms retain strict arithmetic and caching.
 """
 
 import numpy as np
-from numba import njit, prange
+from numba import njit, prange, types
+from numba.extending import overload
 
 from .grid import (
     EXIT_BNORM_TOO_SMALL,
@@ -15,8 +16,11 @@ from .grid import (
     EXIT_NAN,
     EXIT_STAGNATION,
     EXIT_STEP_UNDERFLOW,
+    EXIT_ZMAX,
+    EXIT_ZMIN,
     _apply_indices,
     _interpolation_stencil,
+    _weights,
     _wrap_coord,
 )
 
@@ -84,38 +88,88 @@ def _roundoff_clamp(q, g, periodic):
     return q
 
 
+def _binary_xy(flag):
+    """The tracer reserves uint8 flags for verified periodic XY lattices."""
+    return isinstance(flag, np.uint8)
+
+
+@overload(_binary_xy, inline="always")
+def _binary_xy_impl(flag):
+    enabled = flag == types.uint8
+
+    def impl(flag):
+        return enabled
+
+    return impl
+
+
+@njit(cache=True, forceinline=True)
+def _binary_cell(q, inverse, period, n):
+    if q < 0 or q >= period:
+        q = q % period
+        if q >= period:
+            q = 0.0
+    u = q * inverse
+    i = int(u)
+    return i, i + 1 if i + 1 < n else 0, u - i
+
+
+@njit(cache=True, forceinline=True)
+def _open_z_cell(g, q, table):
+    # The table is a hint. Check against stored nodes even on stretched grids.
+    b = min(table.size - 1, int((q - g[0]) / (g[-1] - g[0]) * (table.size - 1)))
+    i = table[b]
+    if q >= g[i + 1] and i < g.size - 2:
+        i += 1
+    if q < g[i] or (q >= g[i + 1] and i < g.size - 2):
+        i = min(g.size - 2, np.searchsorted(g, q, side="right") - 1)
+    return i, (q - g[i]) / (g[i + 1] - g[i])
+
+
 @njit(cache=True, forceinline=True)
 def _rhs_xyz_flat(Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Bmin, Tx, Ty, Tz, x, y, z):
     """Scalar unit field; no allocation or vector arithmetic in the hot path."""
     if not (np.isfinite(x) and np.isfinite(y) and np.isfinite(z)):
         return 0.0, 0.0, 0.0, EXIT_NAN
-    x = _roundoff_clamp(x, Xg, Fl[0])
-    y = _roundoff_clamp(y, Yg, Fl[1])
-    z = _roundoff_clamp(z, Zg, Fl[2])
-    ix, iy, iz, w, ok, code = _interpolation_stencil(
-        Xg,
-        Yg,
-        Zg,
-        x,
-        y,
-        z,
-        Fl[0],
-        Fl[1],
-        Fl[2],
-        Un[0],
-        Un[1],
-        Un[2],
-        Inv[0],
-        Inv[1],
-        Inv[2],
-        (Per[0], Per[1], Per[2]),
-        (Tx, Ty, Tz),
-    )
-    if not ok:
-        return 0.0, 0.0, 0.0, code
-    jx = ix + 1 if ix + 1 < Xg.size else 0
-    jy = iy + 1 if iy + 1 < Yg.size else 0
-    jz = iz + 1 if iz + 1 < Zg.size else 0
+    if _binary_xy(Un[0]):
+        z = _roundoff_clamp(z, Zg, False)
+        if z < Zg[0]:
+            return 0.0, 0.0, 0.0, EXIT_ZMIN
+        if z > Zg[-1]:
+            return 0.0, 0.0, 0.0, EXIT_ZMAX
+        ix, jx, tx = _binary_cell(x, Inv[0], Per[0], Xg.size)
+        iy, jy, ty = _binary_cell(y, Inv[1], Per[1], Yg.size)
+        iz, tz = _open_z_cell(Zg, z, Tz)
+        jz = iz + 1
+        w = _weights(tx, ty, tz)
+    else:
+        x = _roundoff_clamp(x, Xg, Fl[0])
+        y = _roundoff_clamp(y, Yg, Fl[1])
+        z = _roundoff_clamp(z, Zg, Fl[2])
+        ix, iy, iz, w, ok, code = _interpolation_stencil(
+            Xg,
+            Yg,
+            Zg,
+            x,
+            y,
+            z,
+            Fl[0],
+            Fl[1],
+            Fl[2],
+            Un[0],
+            Un[1],
+            Un[2],
+            Inv[0],
+            Inv[1],
+            Inv[2],
+            (Per[0], Per[1], Per[2]),
+            (Tx, Ty, Tz),
+        )
+        if not ok:
+            return 0.0, 0.0, 0.0, code
+        jx = ix + 1 if ix + 1 < Xg.size else 0
+        jy = iy + 1 if iy + 1 < Yg.size else 0
+        jz = iz + 1 if iz + 1 < Zg.size else 0
     bx = _apply_indices(Bx, ix, iy, iz, jx, jy, jz, w)
     by = _apply_indices(By, ix, iy, iz, jx, jy, jz, w)
     bz = _apply_indices(Bz, ix, iy, iz, jx, jy, jz, w)
@@ -149,6 +203,9 @@ def _cell_width(g, p, active, uniform, inverse, period, table):
 
 @njit(cache=True, forceinline=True)
 def _local_cap(Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Bmin, Tx, Ty, Tz, p):
+    if _binary_xy(Un[0]) and Zg[0] <= p[2] <= Zg[-1]:
+        iz, _ = _open_z_cell(Zg, p[2], Tz)
+        return min(Xg[1], Yg[1], Zg[iz + 1] - Zg[iz])
     return min(
         _cell_width(
             Xg,

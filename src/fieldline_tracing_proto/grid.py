@@ -102,10 +102,10 @@ def prepare_array(a, dtype, order="K"):
     return np.asarray(a, dtype=dtype, order=order)
 
 
-def lookup_table(g, uniform):
+def lookup_table(g, uniform, density=2):
     if uniform:
         return np.empty(0, dtype=np.int64)
-    q = np.linspace(g[0], g[-1], max(2, 2 * len(g)))
+    q = np.linspace(g[0], g[-1], max(2, density * len(g)))
     return np.clip(np.searchsorted(g, q, side="right") - 1, 0, len(g) - 2).astype(
         np.int64
     )
@@ -213,6 +213,20 @@ _EMPTY = np.empty(0, dtype=np.int64)
 
 
 @njit(cache=True, forceinline=True)
+def _weights(tx, ty, tz):
+    return (
+        (1 - tz) * (1 - ty) * (1 - tx),
+        (1 - tz) * (1 - ty) * tx,
+        (1 - tz) * ty * (1 - tx),
+        (1 - tz) * ty * tx,
+        tz * (1 - ty) * (1 - tx),
+        tz * (1 - ty) * tx,
+        tz * ty * (1 - tx),
+        tz * ty * tx,
+    )
+
+
+@njit(cache=True, forceinline=True)
 def _interpolation_stencil(
     xgrid,
     ygrid,
@@ -316,16 +330,7 @@ def _interpolation_stencil(
         ix,
         iy,
         iz,
-        (
-            (1 - tz) * (1 - ty) * (1 - tx),
-            (1 - tz) * (1 - ty) * tx,
-            (1 - tz) * ty * (1 - tx),
-            (1 - tz) * ty * tx,
-            tz * (1 - ty) * (1 - tx),
-            tz * (1 - ty) * tx,
-            tz * ty * (1 - tx),
-            tz * ty * tx,
-        ),
+        _weights(tx, ty, tz),
         True,
         0,
     )
