@@ -2,16 +2,22 @@
 
 ## 0.3.0 (unreleased)
 
-- Finish isolated RK45 exits with one Dormand–Prince step in the coordinate
+- Finish isolated RK45 exits using Dormand–Prince in the coordinate
   normal to the face (Hénon 1982), with embedded control of the transverse
   and arc errors. This avoids most repeated step reductions near open faces.
   Shallow exits, competing faces and unsuccessful proposals use the previous
   arc-length solver.
 - Interior samples near an exit, step and evaluation counters, and the last
   digits of RK45 endpoints and arc lengths can differ from 0.2.1. RK2 is
-  unchanged. Settings record `algorithm_revision="xyz-flat-normal-v4"`.
+  unchanged at the integration level.
+- Split terminal RK45 proposals at the first estimated grid-plane crossing
+  to reduce cancellation in the embedded error across derivative jumps.
+- Preserve closed returns after a resolved excursion even with a large
+  constant coordinate and sparse output. Settings record
+  `xyz-flat-normal-v5` for RK45 and `xyz-flat-boundary-v4` for RK2.
+- Add footpoint derivative regressions and a normal threshold sweep.
 
-## 0.2.1 (unreleased)
+### Earlier changes since 0.2.0
 
 - Recover outward-rounded float32 samples along matching open faces.
 - Report scalar output overflow with code 9 and return NaN diagnostics

@@ -23,3 +23,20 @@ See [the fixture guide](olshevsky/README.md) for the field definition,
 provenance, and memory requirements. For a simulation snapshot, record the reader
 version, centering, grid axes and periods, seed set, field precision, integration
 controls, and endpoint codes before comparing trajectories.
+
+## Normal-coordinate checks
+
+Run `python validation/normal_exit_sweep.py --samples 64` from the checkout.
+Redirect stdout to save the CSV. This independent sensitivity check uses a
+32³ four-source field and a shallow sheared arcade. The default thresholds
+range from 0.001 to 0.7. A fresh process with JIT disabled makes changes
+to the internal threshold visible without altering compiled caches. Use
+the evaluation counts for comparisons, not elapsed times. The reference
+uses a threshold of 1, a 0.125 step cap and tighter tolerances. The script
+reports the worse endpoint error per seed in grid units and counts branch
+exit code mismatches. The reference is numerical.
+
+Run `python -m pytest -q tests/test_map_regressions.py` for the analytic
+map check. With B = (0.6, 0.4|x|, 1) and seeds (−0.48t, 0, 0.2), the
+upper footpoint has y = 0.0768(t² + (1−t)²). The test compares neighboring
+footpoints over 3,001 seeds and repeats with reversed transverse motion.

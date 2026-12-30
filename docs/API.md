@@ -39,7 +39,8 @@ Periodic seeds are wrapped; seeds outside a nonperiodic axis raise ValueError.
 
 `save_stride=1` saves accepted endpoints, the seed, and the terminal point.
 Successive positions identical at output precision are merged only when their
-arc separation is consistent with coordinate roundoff. Substantial closed-path
+arc separation is consistent with coordinate roundoff and no intermediate
+accepted step left the saved position at output precision. Substantial closed-path
 returns (including full wrapped periods) retain their nonzero arc. It is a step stride, not independent uniform physical output spacing.
 `wrap_output=False` stores continuous periodic positions (sampling still wraps).
 

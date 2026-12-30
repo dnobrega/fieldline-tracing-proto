@@ -245,7 +245,7 @@ _MIN_NORMAL = 0.01
 
 
 @njit(cache=True)
-def _normal_exit(
+def _normal_segment(
     Bx,
     By,
     Bz,
@@ -270,11 +270,12 @@ def _normal_exit(
     face,
     trial,
 ):
-    """Use the outgoing coordinate as independent variable (Henon method).
+    """Advance one normal-coordinate segment (Hénon method).
 
     Replace its slot in the state by positive arc length. With u = B/|B|
     and normal coordinate q, dx_i/dq = u_i/u_q and ds/dq = sign/u_q.
-    A zero length requests the ordinary arc-length trial from unchanged p.
+    Return accepted length (zero on failure), evaluation count and whether
+    the chord is usable. On acceptance row six holds the unit field for reuse.
     """
     dq = face - p[axis]
     v = k1
@@ -315,11 +316,11 @@ def _normal_exit(
             )
             v = (ux, uy, uz)
             if status or abs(v[axis]) < _MIN_NORMAL or v[axis] * k1[axis] <= 0:
-                return 0.0, stage
+                return 0.0, stage, False
         for i in range(3):
             stages[stage, i] = (sign if i == axis else v[i]) / v[axis]
     if not 0 < arc <= trial:
-        return 0.0, 6
+        return 0.0, 6, False
     # Require both transverse errors and the arc error to pass on
     # the strictest spatial scale, even on anisotropic meshes.
     scale = min(scales[0], scales[1], scales[2])
@@ -330,8 +331,152 @@ def _normal_exit(
             e += _DP_E[j] * stages[j, i]
         error += (dq * e / scale) ** 2
     if error <= 0.01:
-        return arc, 6
-    return 0.0, 6
+        stages[6, 0], stages[6, 1], stages[6, 2] = v
+        return arc, 6, True
+    return 0.0, 6, True
+
+
+@njit(cache=True)
+def _plane_fraction(g, start, end, active, uniform, inverse, period, table):
+    """First grid plane strictly inside a chord, including periodic seams."""
+    delta = end - start
+    if delta == 0:
+        return 1.0
+    _, t, width = _one_sided_cell(
+        g, start, delta, active, uniform, inverse, period, table
+    )
+    distance = (1 - t if delta > 0 else t) * width
+    if 0 < distance < abs(delta):
+        return distance / abs(delta)
+    return 1.0
+
+
+@njit(cache=True)
+def _normal_exit(
+    Bx,
+    By,
+    Bz,
+    Xg,
+    Yg,
+    Zg,
+    Fl,
+    Un,
+    Inv,
+    Per,
+    Bmin,
+    Tx,
+    Ty,
+    Tz,
+    p,
+    k1,
+    sign,
+    scales,
+    stages,
+    point,
+    axis,
+    face,
+    trial,
+):
+    """Split a terminal proposal at the first estimated cell crossing.
+
+    The embedded pair can agree across a kink while both miss the integral.
+    Use the endpoint chord even for a failed error test, but never trust a
+    partial stage. Both new segments must pass their own embedded checks.
+    """
+    arc, calls, complete = _normal_segment(
+        Bx,
+        By,
+        Bz,
+        Xg,
+        Yg,
+        Zg,
+        Fl,
+        Un,
+        Inv,
+        Per,
+        Bmin,
+        Tx,
+        Ty,
+        Tz,
+        p,
+        k1,
+        sign,
+        scales,
+        stages,
+        point,
+        axis,
+        face,
+        trial,
+    )
+    if not complete:
+        return arc, calls
+    f = min(
+        _plane_fraction(Xg, p[0], point[0], Fl[0], Un[0], Inv[0], Per[0], Tx),
+        _plane_fraction(Yg, p[1], point[1], Fl[1], Un[1], Inv[1], Per[1], Ty),
+        _plane_fraction(Zg, p[2], point[2], Fl[2], Un[2], Inv[2], Per[2], Tz),
+    )
+    mid = p[axis] + f * (face - p[axis])
+    if f >= 1 or mid == p[axis] or mid == face:
+        return arc, calls
+    half = (0.5 * scales[0], 0.5 * scales[1], 0.5 * scales[2])
+    first, n, _ = _normal_segment(
+        Bx,
+        By,
+        Bz,
+        Xg,
+        Yg,
+        Zg,
+        Fl,
+        Un,
+        Inv,
+        Per,
+        Bmin,
+        Tx,
+        Ty,
+        Tz,
+        p,
+        k1,
+        sign,
+        half,
+        stages,
+        point,
+        axis,
+        mid,
+        trial,
+    )
+    calls += n
+    if first == 0 or first >= trial:
+        return 0.0, calls
+    q = (point[0], point[1], point[2])
+    v = (stages[6, 0], stages[6, 1], stages[6, 2])
+    second, n, _ = _normal_segment(
+        Bx,
+        By,
+        Bz,
+        Xg,
+        Yg,
+        Zg,
+        Fl,
+        Un,
+        Inv,
+        Per,
+        Bmin,
+        Tx,
+        Ty,
+        Tz,
+        q,
+        v,
+        sign,
+        half,
+        stages,
+        point,
+        axis,
+        face,
+        trial - first,
+    )
+    if second == 0 or first + second > trial:
+        return 0.0, calls + n
+    return first + second, calls + n
 
 
 @njit(cache=True, forceinline=True)
@@ -792,6 +937,7 @@ def _branch_flat(
     nsaved = 0
     laststep = 0
     lastp = _quantized(p, small)
+    departed = False
     last_unwrapped = p
     last_length = 0.0
     h = ds
@@ -947,6 +1093,7 @@ def _branch_flat(
             code = EXIT_STEP_UNDERFLOW
             break
         normal_arc = 0.0
+        extra = 0
         if (
             adaptive
             and face_limited
@@ -997,7 +1144,7 @@ def _branch_flat(
         if normal_arc > 0.0:
             trial = normal_arc
             point = (point_work[0], point_work[1], point_work[2])
-            end, error, status, calls = k1, 0.0, 0, 6
+            end, error, status, calls = k1, 0.0, 0, extra
             fraction, event, endpoint = 1.0, face_code, point
         elif adaptive:
             point, end, error, status, calls, fraction, event, endpoint = (
@@ -1190,7 +1337,7 @@ def _branch_flat(
                 else p,
                 small,
             )
-            if _save_changed(
+            if departed or _save_changed(
                 Bx,
                 By,
                 Bz,
@@ -1228,6 +1375,7 @@ def _branch_flat(
                     idx = seedpos + direction * (nsaved + 1)
                     xs[idx], ys[idx], zs[idx], ss[idx] = q[0], q[1], q[2], sign * length
                 nsaved += 1
+                departed = False
                 lastp = q
                 last_unwrapped = p
                 last_length = length
@@ -1236,6 +1384,10 @@ def _branch_flat(
                 if write:
                     ss[seedpos + direction * nsaved] = sign * length
                 laststep = nsteps
+        elif not departed:
+            # An unsaved excursion distinguishes a closed return from a
+            # duplicate caused by rounding, even with a large constant axis.
+            departed = _quantized(p, small) != _quantized(last_unwrapped, small)
         if terminal:
             code = terminal
             break
@@ -1266,7 +1418,7 @@ def _branch_flat(
             else p,
             small,
         )
-        if _save_changed(
+        if departed or _save_changed(
             Bx,
             By,
             Bz,
