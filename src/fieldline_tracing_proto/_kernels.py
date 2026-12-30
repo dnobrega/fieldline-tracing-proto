@@ -4,9 +4,12 @@ The hot path passes component/grid arrays separately and metadata as scalar
 tuples. The scientific RK/event algorithms retain strict arithmetic and caching.
 """
 
+import math
+import platform
+
 import numpy as np
-from numba import njit, prange, types
-from numba.extending import overload
+from numba import config, njit, prange, types
+from numba.extending import intrinsic, overload
 
 from .grid import (
     EXIT_BNORM_TOO_SMALL,
@@ -57,6 +60,44 @@ from .events import (
     _range_proves_inside,
 )
 from .grid import _axis_cell, _uniform_axis_cell
+
+# Only enable the measured binary64 path on native Apple Silicon.
+# The two successive roundings are important for adaptive step control.
+_APPLE_ARM = (
+    not config.DISABLE_JIT
+    and platform.system() == "Darwin"
+    and platform.machine() == "arm64"
+)
+
+
+@intrinsic
+def _fma64(typingctx, x, y, z):
+    """Emit one correctly rounded fused multiply-add without fastmath."""
+
+    def codegen(context, builder, signature, args):
+        return builder.fma(*args)
+
+    return types.float64(types.float64, types.float64, types.float64), codegen
+
+
+@njit(cache=True, forceinline=True)
+def _pair_norm(x, y):
+    # Match the order observed for scalar hypot on Apple Silicon. Round
+    # the larger square first, then fuse the smaller square and addition.
+    # The conservative range avoids over/underflow of the leading square.
+    a, b = abs(x), abs(y)
+    large, small = max(a, b), min(a, b)
+    if 1e-140 < large < 1e140 and np.isfinite(b):
+        return math.sqrt(_fma64(small, small, large * large))
+    return np.hypot(x, y)
+
+
+@njit(cache=True, forceinline=True)
+def _field_norm(x, y, z):
+    if _APPLE_ARM:
+        x, y, z = np.float64(x), np.float64(y), np.float64(z)
+        return _pair_norm(_pair_norm(x, y), z)
+    return np.hypot(np.hypot(x, y), z)
 
 
 @njit(cache=True, forceinline=True)
@@ -186,7 +227,7 @@ def _rhs_hint(
     bx = _apply_indices(Bx, ix, iy, iz, jx, jy, jz, w)
     by = _apply_indices(By, ix, iy, iz, jx, jy, jz, w)
     bz = _apply_indices(Bz, ix, iy, iz, jx, jy, jz, w)
-    norm = np.hypot(np.hypot(bx, by), bz)
+    norm = _field_norm(bx, by, bz)
     if not np.isfinite(norm):
         return 0.0, 0.0, 0.0, EXIT_NAN, hint
     if norm <= Bmin:
