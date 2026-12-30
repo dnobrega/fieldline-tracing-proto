@@ -92,3 +92,34 @@ def test_dispatch_excludes_rounded_or_incompatible_axes():
     assert not check(x + 1.0)
     assert not check(period=x[-1])
     assert not check(flags=(False, True, False))
+
+
+def test_stage_hint_across_nodes_reversals_and_periodic_seams():
+    from fieldline_tracing_proto._kernels import _rhs_hint
+
+    x = np.arange(8) * 0.125
+    z = np.array([-1.0, -0.5, 0.0, 0.001, 0.002, 0.8, 1.0])
+    b = np.random.default_rng(42).normal(size=(3, len(x), len(x), len(z))).astype("f4")
+    empty = lookup_table(x, True)
+    args = (
+        *b,
+        x,
+        x,
+        z,
+        (True, True, False),
+        tuple(np.array([1, 1, 0], dtype="u1")),
+        (8.0, 8.0, 0.0),
+        (1.0, 1.0, 0.0),
+        1e-12,
+        empty,
+        empty,
+        lookup_table(z, False, 16),
+    )
+    hint = 0
+    for q in np.r_[z, z[::-1], np.nextafter(z[1:], -np.inf), 0.0015, 0.0016, -0.9, 0.9]:
+        expected, _ = _open_z_cell(z, q, args[-1])
+        out = _rhs_hint(*args, -0.01, 1.0, q, hint)
+        assert out[3] == 0
+        assert out[-1] == expected
+        assert out == _rhs_hint(*args, -0.01, 1.0, q, expected)
+        hint = out[-1]

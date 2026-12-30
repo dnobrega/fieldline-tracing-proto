@@ -26,8 +26,11 @@ uniform axes with rounded nodes. No field transpose or resampling is
 required. Each path compiles separately on first use.
 
 The specialized path addresses horizontal cells directly, wraps the last
-neighbor to zero and uses a denser lookup table for Z. The vertical cell
-is checked against the actual nodes with a binary search fallback.
+neighbor to zero and uses a denser lookup table for Z. Within an RK2 or RK45
+trial, each stage can reuse the preceding vertical cell index if its Z
+coordinate is still inside the same half-open interval. A miss uses the
+usual table and checked binary search fallback. Each trial starts with
+index zero and shares no mutable state with other branches.
 The trilinear weights and their evaluation order are shared. This applies
 to field-line tracing only. Scalar sampling uses the general stencil.
 

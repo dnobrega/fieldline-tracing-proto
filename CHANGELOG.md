@@ -2,6 +2,11 @@
 
 ## 0.3.0 (unreleased)
 
+- Reuse the checked vertical cell index between stages of RK2 and RK45
+  on binary XY grids. Extend on-demand conversion of float32 samples to
+  RK2 with float64 output and preserved layout. In this case the recorded
+  field_dtype is now float32.
+
 - Add opt-in RK45 `step_controller="damped"` to slow step growth after
   error rejections. The standard controller remains the default.
 

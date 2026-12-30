@@ -242,8 +242,7 @@ def trace_field_lines(
     # every sample to float64. Avoid widening three entire volumes up front.
     field_dtype = dtype
     if (
-        method == "rk45"
-        and field_layout == "preserve"
+        field_layout == "preserve"
         and array_order == "K"
         and dtype == np.dtype("float64")
         and all(a.dtype == np.dtype("float32") for a in fields_in)

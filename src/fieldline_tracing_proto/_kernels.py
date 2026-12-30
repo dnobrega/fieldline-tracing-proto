@@ -127,19 +127,32 @@ def _open_z_cell(g, q, table):
 
 
 @njit(cache=True, forceinline=True)
-def _rhs_xyz_flat(Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Bmin, Tx, Ty, Tz, x, y, z):
-    """Scalar unit field; no allocation or vector arithmetic in the hot path."""
+def _rhs_hint(
+    Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Bmin, Tx, Ty, Tz, x, y, z, hint
+):
+    """Return the unit field, status and a checked Z index for the next stage.
+
+    The caller starts each trial with index zero. Subsequent stages may
+    move in either direction or cross multiple cells. Use the same half-open
+    intervals as searchsorted(side="right") and delegate the top node to
+    the usual lookup. Only binary XY grids use the index.
+    """
     if not (np.isfinite(x) and np.isfinite(y) and np.isfinite(z)):
-        return 0.0, 0.0, 0.0, EXIT_NAN
+        return 0.0, 0.0, 0.0, EXIT_NAN, hint
     if _binary_xy(Un[0]):
         z = _roundoff_clamp(z, Zg, False)
         if z < Zg[0]:
-            return 0.0, 0.0, 0.0, EXIT_ZMIN
+            return 0.0, 0.0, 0.0, EXIT_ZMIN, hint
         if z > Zg[-1]:
-            return 0.0, 0.0, 0.0, EXIT_ZMAX
+            return 0.0, 0.0, 0.0, EXIT_ZMAX, hint
         ix, jx, tx = _binary_cell(x, Inv[0], Per[0], Xg.size)
         iy, jy, ty = _binary_cell(y, Inv[1], Per[1], Yg.size)
-        iz, tz = _open_z_cell(Zg, z, Tz)
+        if Zg[hint] <= z < Zg[hint + 1]:
+            iz = hint
+            tz = (z - Zg[iz]) / (Zg[iz + 1] - Zg[iz])
+        else:
+            iz, tz = _open_z_cell(Zg, z, Tz)
+        hint = iz
         jz = iz + 1
         w = _weights(tx, ty, tz)
     else:
@@ -166,7 +179,7 @@ def _rhs_xyz_flat(Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Bmin, Tx, Ty, Tz, x,
             (Tx, Ty, Tz),
         )
         if not ok:
-            return 0.0, 0.0, 0.0, code
+            return 0.0, 0.0, 0.0, code, hint
         jx = ix + 1 if ix + 1 < Xg.size else 0
         jy = iy + 1 if iy + 1 < Yg.size else 0
         jz = iz + 1 if iz + 1 < Zg.size else 0
@@ -175,10 +188,18 @@ def _rhs_xyz_flat(Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Bmin, Tx, Ty, Tz, x,
     bz = _apply_indices(Bz, ix, iy, iz, jx, jy, jz, w)
     norm = np.hypot(np.hypot(bx, by), bz)
     if not np.isfinite(norm):
-        return 0.0, 0.0, 0.0, EXIT_NAN
+        return 0.0, 0.0, 0.0, EXIT_NAN, hint
     if norm <= Bmin:
-        return 0.0, 0.0, 0.0, EXIT_BNORM_TOO_SMALL
-    return bx / norm, by / norm, bz / norm, 0
+        return 0.0, 0.0, 0.0, EXIT_BNORM_TOO_SMALL, hint
+    return bx / norm, by / norm, bz / norm, 0, hint
+
+
+@njit(cache=True, forceinline=True)
+def _rhs_xyz_flat(Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Bmin, Tx, Ty, Tz, x, y, z):
+    ux, uy, uz, code, _ = _rhs_hint(
+        Bx, By, Bz, Xg, Yg, Zg, Fl, Un, Inv, Per, Bmin, Tx, Ty, Tz, x, y, z, 0
+    )
+    return ux, uy, uz, code
 
 
 @njit(cache=True)
@@ -565,13 +586,14 @@ def _rk45_trial_flat(
     boundary_tol=0.0,
 ):
     stages[0, 0], stages[0, 1], stages[0, 2] = k1
+    hint = 0
     for stage in range(1, 7):
         for axis in range(3):
             delta = 0.0
             for j in range(stage):
                 delta += _DP_A[stage, j] * stages[j, axis]
             point[axis] = p[axis] + h * delta
-        ux, uy, uz, code = _rhs_xyz_flat(
+        ux, uy, uz, code, hint = _rhs_hint(
             Bx,
             By,
             Bz,
@@ -589,6 +611,7 @@ def _rk45_trial_flat(
             point[0],
             point[1],
             point[2],
+            hint,
         )
         if code:
             return p, k1, np.inf, code, stage, 2.0, 0, p
@@ -666,8 +689,9 @@ def _rk2_trial_flat(
     Lo,
     Hi,
 ):
+    hint = 0
     midp = _advance(p, k1, 0.5 * h)
-    ux, uy, uz, code = _rhs_xyz_flat(
+    ux, uy, uz, code, hint = _rhs_hint(
         Bx,
         By,
         Bz,
@@ -685,6 +709,7 @@ def _rk2_trial_flat(
         midp[0],
         midp[1],
         midp[2],
+        hint,
     )
     mid = (ux, uy, uz)
     if code:
@@ -716,7 +741,7 @@ def _rk2_trial_flat(
             _poly((p[2], h * k1[2], h * (mid[2] - k1[2]), 0.0, 0.0), first),
         )
         return point, mid, 0.0, 0, 1, first, event, endpoint
-    ux, uy, uz, code = _rhs_xyz_flat(
+    ux, uy, uz, code, hint = _rhs_hint(
         Bx,
         By,
         Bz,
@@ -734,6 +759,7 @@ def _rk2_trial_flat(
         point[0],
         point[1],
         point[2],
+        hint,
     )
     return point, (ux, uy, uz), 0.0, code, 2, 2.0, 0, point
 
