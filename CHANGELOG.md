@@ -2,6 +2,9 @@
 
 ## 0.3.0 (unreleased)
 
+- Add FieldGradientInterpolator with cell, local nodal, cached local nodal
+  and optional precomputed nodal derivatives on XYZ grids.
+
 - Add optional Morton and shuffled Morton group scheduling via
   `seed_order="morton"` and `seed_order="tiled"`. Preserve input indexing
   and keep the existing balanced default.

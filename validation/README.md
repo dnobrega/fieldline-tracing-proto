@@ -40,3 +40,36 @@ Run `python -m pytest -q tests/test_map_regressions.py` for the analytic
 map check. With B = (0.6, 0.4|x|, 1) and seeds (−0.48t, 0, 0.2), the
 upper footpoint has y = 0.0768(t² + (1−t)²). The test compares neighboring
 footpoints over 3,001 seeds and repeats with reversed transverse motion.
+
+### Joint B and gradient benchmark
+
+From the repository root with the test dependencies installed, run
+
+```sh
+export PYTHONPATH=src:.
+python -m validation.benchmark_gradients > analytic.jsonl
+python -m validation.benchmark_gradients --cbp /path/to/np3D_10G_8Mm > cbp.jsonl
+```
+
+The optional second command requires bifrost-proto and snapshots 0 and
+2500 of the 32 Mm periodic XY CBP dataset. Set NUMBA_NUM_THREADS and
+NUMBA_THREADING_LAYER before Python starts. Allow memory for the 512³
+fields, nine derivative volumes and scratch arrays (over 6 GiB total).
+The analytic run compares the periodic ABC field and the 14-null model
+with closed-form and complex-step derivatives respectively.
+
+Rows report setup seconds, derivative storage bytes, or eight alternating
+sample times in seconds. The ratio is median nodal time divided by median
+cell time. Path sampling excludes tracing. B, J and unit are relative L2
+errors of the field, its Jacobian and the unit-field Jacobian. p99 is
+the 99th percentile of pointwise relative Frobenius errors for J. The
+same_cell check measures consistency with the interpolant by centered
+probes. Withheld tests compare coarse inputs to excluded fine nodes and
+their centered derivatives. These tests use distinct references and
+neither measures absolute physical error in a snapshot.
+
+The benchmark explicitly opts into global nodal storage for comparison.
+Local and cached local runs must agree exactly. The local_vs_nodal field
+reports the relative L2 difference from the global reference. The extra
+field counts derivative volumes or axis coefficients plus any worker caches,
+excluding coordinates, common grid metadata, inputs and outputs.

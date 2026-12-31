@@ -232,3 +232,68 @@ Very large positive save_stride remains valid and saves only terminal points
 when it exceeds max_steps. Its requested value is retained in metadata.
 
 Outward-curving tangent boundary starts return the face with zero arc. Flat and inward tangencies can proceed. A face/length tie within eight float64 eps relative to `max_length` receives code 11. See [boundary events](RK45.md#events) for the numerical limits.
+
+## Joint field and gradient sampling
+
+```python
+from fieldline_tracing_proto import FieldGradientInterpolator
+
+sample = FieldGradientInterpolator(
+    bx, by, bz, x, y, z, gradient="cell",
+    periodic_x=True, periodic_y=True, period=(32.0, 32.0, 0.0),
+)
+B, J = sample(points)
+```
+
+For points of shape `(..., 3)`, B has the same shape and J has shape
+`(..., 3, 3)`. Both outputs use float64. J[..., i, j] is the derivative
+of component i with respect to coordinate j in physical grid units.
+These are derivatives of B before normalization. At a magnetic null,
+the raw gradient can remain meaningful while the unit direction is undefined.
+
+- `cell` differentiates the trilinear interpolant using the same eight
+  vertices as B. The derivative can jump at cell faces. Internal nodes
+  select the cell on the right, and an open upper boundary uses the last
+  cell. A periodic upper endpoint wraps to the first node.
+- `nodal_local` computes the derivatives at the eight corners on demand
+  using neighboring field samples, then interpolates those derivatives.
+- `nodal_local_cached` reuses the 72 float64 derivatives while consecutive
+  points stay in one cell. This suits ordered paths. A worker resets its
+  cache at each chunk boundary and on each call. The attribute `last_hits`
+  reports the number of reuses in the last batch. It is zero in other modes.
+- `nodal` is an explicit high-memory reference. It stores nine derivative
+  volumes in the input dtype and needs matching field dtype and layout.
+  This costs 4.5 GiB at 512³ float32 or 36 GiB at 1024³ float32.
+
+All nodal modes use three-point quadratic differences with actual node
+spacings and one-sided open edges. A two-node open axis uses a secant.
+Periodic axes require three distinct nodes. Repeated endpoint samples
+must agree. The nodal estimate is continuous and generally differs from
+the derivative of the sampled B. Local modes keep intermediate derivatives
+in float64, including for float32 fields.
+
+The local coefficient arrays require 32 times (nx + ny + nz) bytes on
+64-bit platforms. The optional gradient cache uses 576 bytes per active
+Numba thread. Additional grid metadata scales with axis lengths. There
+are no volume-sized work arrays in cell or local modes.
+
+All axes default to open. Use physical periods for periodic stretched
+axes. The default convention is endpoint_excluded. Outside an open axis,
+both outputs are NaN. Nonfinite coordinates raise ValueError. Supply finite
+XYZ fields of dtype float32 or float64. Field arrays are shared, including
+strided views. Keep fields and grids unchanged while reusing the sampler.
+The batch API leaves the tracing kernels unchanged. Bound memory by
+feeding batches of points and consuming each result before continuing.
+Outputs require 96 bytes per point, plus possible coordinate conversion
+and validation temporaries.
+
+```python
+sample = FieldGradientInterpolator(
+    bx, by, bz, x, y, z, gradient="nodal_local_cached",
+    periodic_x=True, periodic_y=True, period=(32.0, 32.0, 0.0),
+)
+for points in point_batches:
+    B, J = sample(points)
+    consume(B, J)
+    del B, J
+```

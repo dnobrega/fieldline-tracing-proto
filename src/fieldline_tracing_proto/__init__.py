@@ -1,6 +1,7 @@
 """Cartesian magnetic field-line tracing, sampling and diagnostics."""
 
 from .diagnostics import LineDiagnosticsResult, compute_line_diagnostics
+from .gradients import FieldGradientInterpolator
 from .grid import PeriodicInferenceWarning
 from .sampling import (
     ScalarSampleResult,
@@ -21,6 +22,7 @@ from .winding import LocalWindingResult, compute_local_winding
 __version__ = "0.3.0"
 
 __all__ = [
+    "FieldGradientInterpolator",
     "LineDiagnosticsResult",
     "LocalWindingResult",
     "PeriodicInferenceWarning",
