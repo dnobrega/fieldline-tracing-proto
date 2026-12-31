@@ -8,6 +8,48 @@ from numba import get_num_threads
 from ._kernels import _compact_block, _count_lines, _fill_lines, _single_block
 
 
+def _morton_order(seeds, grids):
+    """Interleave 21 bits per axis using a common physical scale."""
+    span = max(float(g[-1]) - float(g[0]) for g in grids)
+    keys = np.zeros(len(seeds), dtype=np.uint64)
+    for axis, grid in enumerate(grids):
+        coords = seeds[:, axis]
+        if coords.min() == coords.max():
+            continue
+        with np.errstate(over="ignore", invalid="ignore"):
+            u = (coords - grid[0]) / span
+        if not np.isfinite(u).all():
+            return np.arange(len(seeds))
+        bits = np.clip(u * (1 << 20), 0, (1 << 21) - 1).astype(np.uint64)
+        for shift, mask in (
+            (32, 0x1F00000000FFFF),
+            (16, 0x1F0000FF0000FF),
+            (8, 0x100F00F00F00F00F),
+            (4, 0x10C30C30C30C30C3),
+            (2, 0x1249249249249249),
+        ):
+            bits = (bits | (bits << shift)) & np.uint64(mask)
+        keys |= bits << axis
+    return np.argsort(keys, kind="stable")
+
+
+def _seed_order(seeds, grids, mode, begin):
+    n = len(seeds)
+    if mode == "input" or n < 2:
+        return np.arange(n)
+    if mode == "balanced":
+        return np.random.default_rng(begin).permutation(n)
+    order = _morton_order(seeds, grids)
+    if mode == "morton":
+        return order
+    # Keep short runs of neighboring seeds together while distributing
+    # long and short lines across workers. Include the final partial run.
+    chunk = 16
+    groups = np.random.default_rng(begin).permutation((n + chunk - 1) // chunk)
+    indices = (groups[:, None] * chunk + np.arange(chunk)).ravel()
+    return order[indices[indices < n]]
+
+
 def _starts(counts):
     sizes = counts.sum(axis=1) + 1
     starts = np.empty(len(sizes), dtype=np.int64)
@@ -23,12 +65,12 @@ def _vectors(total, dtype):
     ]
 
 
-def _exact(field, seeds, options, dtype, balanced):
+def _exact(field, seeds, options, dtype, seed_order):
     n = len(seeds)
     counts = np.empty((n, 2), dtype=np.int64)
     stats = np.empty((n, 2, 5))
     endpoints = np.empty((n, 2, 3))
-    order = np.random.default_rng(0).permutation(n) if balanced else np.arange(n)
+    order = _seed_order(seeds, field[3:6], seed_order, 0)
     _count_lines(
         *field[:11], *field[11], seeds, options, order, counts, stats, endpoints
     )
@@ -65,7 +107,7 @@ def integrate_storage(
 ):
     if storage not in ("auto", "single_pass", "two_pass"):
         raise ValueError("Unknown storage mode.")
-    if seed_order not in ("balanced", "input"):
+    if seed_order not in ("balanced", "input", "morton", "tiled"):
         raise ValueError("Unknown seed_order.")
     for name, value in (("buffer_points", buffer_points), ("block_size", block_size)):
         if value is None:
@@ -80,7 +122,6 @@ def integrate_storage(
         raise ValueError("memory_limit_mb must be positive.")
     n = len(seeds)
     threads = get_num_threads()
-    balanced = seed_order == "balanced"
     required = (int(options[2]) + int(options[3]) - 1) // int(options[3])
     # With one saved point per branch, larger batches amortize dispatch
     # and spread long lines across workers without speculative row growth.
@@ -142,7 +183,7 @@ def integrate_storage(
         )
     if exact:
         counts, stats, endpoints, vectors, _ = _exact(
-            field, seeds, options, dtype, balanced
+            field, seeds, options, dtype, seed_order
         )
         info["work_nfev"] = 2 * int(stats[:, :, 4].sum())
         return counts, stats, endpoints, vectors, info
@@ -155,7 +196,7 @@ def integrate_storage(
     while begin < n:
         if remaining_exact:
             cc, st, ep, vectors, _ = _exact(
-                field, seeds[begin:], options, dtype, balanced
+                field, seeds[begin:], options, dtype, seed_order
             )
             counts[begin:] = cc
             stats[begin:] = st
@@ -174,11 +215,7 @@ def integrate_storage(
         info["peak_branch_buffer_bytes"] = max(
             info["peak_branch_buffer_bytes"], size * rowbytes
         )
-        order = (
-            np.random.default_rng(begin).permutation(size)
-            if balanced
-            else np.arange(size)
-        )
+        order = _seed_order(seeds[begin:end], field[3:6], seed_order, begin)
         buffers = tuple(
             np.empty((size, row_size), dtype=np.float64 if a == 3 else dtype)
             for a in range(4)
@@ -207,7 +244,7 @@ def integrate_storage(
         retry_starts = np.empty(0, dtype=np.int64)
         if len(ids):
             cc, st, ep, retry_vectors, retry_starts = _exact(
-                field, seeds[begin:end][ids], options, dtype, balanced
+                field, seeds[begin:end][ids], options, dtype, seed_order
             )
             cb[ids] = cc
             sb[ids] = st

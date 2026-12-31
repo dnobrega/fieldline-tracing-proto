@@ -2,6 +2,10 @@
 
 ## 0.3.0 (unreleased)
 
+- Add optional Morton and shuffled Morton group scheduling via
+  `seed_order="morton"` and `seed_order="tiled"`. Preserve input indexing
+  and keep the existing balanced default.
+
 - Inline guarded two-stage field normalization for RK2 and RK45 on
   Apple Silicon. Keep scalar hypot for extreme magnitudes, nonfinite
   inputs, disabled JIT and other platforms.

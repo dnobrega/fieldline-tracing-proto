@@ -94,9 +94,31 @@ are 73728 and 1152, respectively. Check `effective_block_size` in
 `settings_json` for the largest block actually processed. Auto mode uses a minimum
 batch heuristic of min(available,requested,16*threads) before preferring exact
 storage. Explicit positive block_size overrides the target. These are workload
-heuristics, not guarantees of parallel efficiency. `seed_order="balanced"`
-uses deterministic permutations, preserving the external seed/result order;
-"input" disables this. Independent rows are compacted in compiled code.
+heuristics, not guarantees of parallel efficiency.
+
+### Seed scheduling
+
+Each mode changes only the order of work within a batch. All output arrays
+retain the original seed order. The selected mode is recorded in
+`settings_json`. The available `seed_order` values are:
+
+| Mode | Work order |
+| --- | --- |
+| `"balanced"` (default) | Deterministic permutation of individual seeds. |
+| `"input"` | Original order, with no spatial sort. |
+| `"morton"` | Stable XYZ Morton (Z-order) sort of wrapped seed positions. |
+| `"tiled"` | Deterministically shuffled groups of 16 consecutive Morton entries. |
+
+Morton keys interleave 21 bits per axis using a common physical scale.
+Quantization only affects scheduling. Groups can include fewer than 16
+seeds at the end of a batch. In exact two-pass mode the same permutation
+is used for counting and filling. Overflow retries order their own subset.
+
+For large endpoint maps, try `seed_order="tiled"` to keep nearby starts
+together while distributing regions of different tracing cost. Timings
+include sorting. Small batches, sparse seeds and highly variable line
+lengths may favor other modes. Spatial modes allocate temporary keys and
+index arrays proportional to the batch size, outside the branch budget.
 
 The memory limit bounds **branch buffers only**. It excludes inputs, small
 workspaces/metadata, exact retry outputs, retained/final outputs, compaction,
