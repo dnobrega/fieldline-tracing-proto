@@ -1,17 +1,20 @@
-"""Experimental fixed-arc transport of two tangent vectors, without path storage."""
+"""Experimental boundary and fixed-arc transport of two tangent vectors, without path storage."""
 
 from dataclasses import dataclass
 
 import numpy as np
 from numba import njit, prange
 
-from ._kernels import _DP_A, _DP_E, _field_norm
+from ._kernels import _DP_A, _DP_E, _cycle_count, _field_norm, _initial_face_exit
+from .events import _DP_P, _first_face_crossing_into
 from .gradients import _cell, _component, _reuse, _weights
 from .grid import (
     EXIT_BNORM_TOO_SMALL,
     EXIT_MAX_ATTEMPTS,
+    EXIT_MAX_LENGTH,
     EXIT_MAX_STEPS,
     EXIT_NAN,
+    EXIT_STAGNATION,
     EXIT_STEP_UNDERFLOW,
     _apply_indices,
 )
@@ -19,7 +22,7 @@ from .grid import (
 
 @dataclass
 class TangentResult:
-    """Final state per seed and branch (-,+). Status zero means target reached."""
+    """Final states in (-,+) order. Codes 1 through 6 are physical faces."""
 
     position: np.ndarray
     tangents: np.ndarray
@@ -91,8 +94,148 @@ def _rhs(data, state, out, cache, last, b, j, initial, bmin):
 
 
 @njit(cache=True)
+def _cross(state, stages, h, adaptive, lo, hi, flags, c, split, roots, skip):
+    """First outward crossing along a dense step (also in normal coordinates)."""
+    first, face = 2.0, 0
+    for axis in range(3):
+        if flags[axis] or axis == skip:
+            continue
+        c[0] = state[axis]
+        if adaptive:
+            for power in range(4):
+                v = 0.0
+                for k in range(7):
+                    v += stages[k, axis] * _DP_P[k, power]
+                c[power + 1] = h * v
+        else:
+            c[1] = h * stages[0, axis]
+            c[2] = h * (stages[1, axis] - stages[0, axis])
+            c[3] = c[4] = 0.0
+        f, side = _first_face_crossing_into(c, lo[axis], hi[axis], split, roots)
+        if side and f < first - 64 * np.finfo(np.float64).eps:
+            first, face = f, 5 - 2 * axis + int(side > 0)
+    return first, face
+
+
+@njit(cache=True)
+def _finish(state, stages, h, adaptive, f, face, lo, hi):
+    for i in range(9):
+        if adaptive:
+            v = 0.0
+            for power in range(3, -1, -1):
+                a = 0.0
+                for k in range(7):
+                    a += stages[k, i] * _DP_P[k, power]
+                v = (v + a) * f
+        else:
+            v = f * (stages[0, i] + f * (stages[1, i] - stages[0, i]))
+        state[i] += h * v
+    axis = (6 - face) // 2
+    state[axis] = lo[axis] if face % 2 else hi[axis]
+
+
+@njit(cache=True)
+def _normal(
+    data,
+    state,
+    k1,
+    sign,
+    params,
+    h,
+    face,
+    lo,
+    hi,
+    flags,
+    cache,
+    last,
+    b,
+    j,
+    c,
+    split,
+    roots,
+):
+    """Short terminal DP step. Use the normal coordinate as independent
+    variable and its state slot for positive arc. Keep W at fixed arc
+    until the endpoint, without differentiating the change of variable.
+    """
+    axis = (6 - face) // 2
+    bound = lo[axis] if face % 2 else hi[axis]
+    dq = bound - state[axis]
+    if (
+        abs(k1[axis]) < 1.0e-12
+        or dq * sign * k1[axis] <= 0
+        or abs(dq / k1[axis]) > 1.5 * h
+    ):
+        return 0.0, 0
+    K = np.empty((7, 9))
+    q = np.empty(9)
+    arc = 0.0
+    for stage in range(7):
+        if stage == 0:
+            for i in range(9):
+                K[0, i] = k1[i]
+        else:
+            for i in range(9):
+                v = 0.0
+                for r in range(stage):
+                    v += _DP_A[stage, r] * K[r, i]
+                if i == axis:
+                    arc = dq * v
+                    q[i] = (
+                        bound
+                        if stage >= 5
+                        else state[i]
+                        + dq * (0.0, 0.2, 0.3, 0.8, 8 / 9, 1.0, 1.0)[stage]
+                    )
+                else:
+                    q[i] = state[i] + dq * v
+                if not np.isfinite(q[i]):
+                    return 0.0, stage - 1
+            if _rhs(data, q, K[stage], cache, last, b, j, False, params[5]):
+                return 0.0, stage
+        normal = K[stage, axis]
+        if abs(normal) < 1.0e-12 or normal * k1[axis] <= 0:
+            return 0.0, stage
+        for i in range(9):
+            K[stage, i] = (sign if i == axis else K[stage, i]) / normal
+    if not 0 < arc <= h:
+        return 0.0, 6
+    for i in range(9):
+        v = 0.0
+        for r in range(7):
+            v += _DP_E[r] * K[r, i]
+        tol = params[3] if i < 3 else params[4] * max(1.0, abs(state[i]), abs(q[i]))
+        if not abs(dq * v) <= tol:
+            return 0.0, 6
+    if _cross(state, K, dq, True, lo, hi, flags, c, split, roots, axis)[1]:
+        return 0.0, 6
+    for i in range(9):
+        state[i] = q[i]
+    return arc, 6
+
+
+@njit(cache=True)
+def _any_face(state, lo, hi, flags):
+    for a in range(3):
+        if not flags[a] and (state[a] == lo[a] or state[a] == hi[a]):
+            return True
+    return False
+
+
+@njit(cache=True)
 def _branch(data, state, sign, params, limit, adaptive, cached):
-    length, ds, cap, pos_tol, tan_tol, bmin = params
+    length, ds, cap, pos_tol, tan_tol, bmin, to_face, width = params
+    fs, _, _, g, p, u, inv, t, _, _, _ = data
+    lo = (g[0][0], g[1][0], g[2][0])
+    hi = (g[0][-1], g[1][-1], g[2][-1])
+    flags = (p[0] > 0, p[1] > 0, p[2] > 0)
+    c, split, roots = np.empty(5), np.empty(4), np.empty(10)
+    prev = np.zeros(3)
+    cycles = 0
+    # Monitor net displacement on tiny recurring orbits as well as two-cycles.
+    anchor = np.empty(3)
+    window = 0
+    walked = 0.0
     cache = np.empty((8 if cached else 0, 9))
     last = np.full(3, -1, np.int64)
     b = np.empty((1, 3))
@@ -103,6 +246,30 @@ def _branch(data, state, sign, params, limit, adaptive, cached):
     steps = reject = 0
     calls = 1
     code = _rhs(data, state, stages[0], cache, last, b, j, True, bmin)
+    if not code and _any_face(state, lo, hi, flags):
+        code, v = _initial_face_exit(
+            fs[0],
+            fs[1],
+            fs[2],
+            g[0],
+            g[1],
+            g[2],
+            flags,
+            u,
+            inv,
+            p,
+            t[0],
+            t[1],
+            t[2],
+            state,
+            (stages[0, 0], stages[0, 1], stages[0, 2]),
+            sign,
+            lo,
+            hi,
+            fs[0].itemsize == 4,
+        )
+        for i in range(3):
+            stages[0, i] = v[i]
     h = min(ds, cap)
     recovery = 0
     retried = False
@@ -117,6 +284,10 @@ def _branch(data, state, sign, params, limit, adaptive, cached):
         if s + h == s:
             code = EXIT_STEP_UNDERFLOW
             break
+        near = False
+        for a in range(3):
+            if not flags[a] and min(state[a] - lo[a], hi[a] - state[a]) <= h:
+                near = True
         end = 6 if adaptive else 2
         for stage in range(1, end + 1):
             for i in range(9):
@@ -131,10 +302,60 @@ def _branch(data, state, sign, params, limit, adaptive, cached):
                     code = EXIT_NAN
             if code:
                 break
+            if stage == 2 and not adaptive and near:
+                fraction, face = _cross(
+                    state, stages, sign * h, False, lo, hi, flags, c, split, roots, -1
+                )
+                if face:
+                    _finish(state, stages, sign * h, False, fraction, face, lo, hi)
+                    return s + h * fraction, face, steps + 1, reject, calls
             code = _rhs(data, trial, stages[stage], cache, last, b, j, False, bmin)
             calls += 1
             if code:
                 break
+        if 1 <= code <= 6:
+            # At a sub-ulp distance the normal step may be too small to
+            # change accumulated arc. Only snap with outward velocity.
+            axis = (6 - code) // 2
+            bound = lo[axis] if code % 2 else hi[axis]
+            vn = sign * stages[0, axis]
+            if vn != 0 and 0 < (bound - state[axis]) / vn <= min(
+                h, 8 * np.finfo(np.float64).eps * max(width, s)
+            ):
+                state[axis] = bound
+                return s, code, steps, reject, calls
+            # An exterior stage is not by itself a physical exit.
+            if adaptive:
+                arc, n = _normal(
+                    data,
+                    state,
+                    stages[0],
+                    sign,
+                    params,
+                    h,
+                    code,
+                    lo,
+                    hi,
+                    flags,
+                    cache,
+                    last,
+                    b,
+                    j,
+                    c,
+                    split,
+                    roots,
+                )
+                calls += n
+                if arc > 0:
+                    return s + arc, code, steps + 1, reject, calls
+            code = 0
+            reject += 1
+            h *= 0.5
+            retried = True
+            if h == 0:
+                code = EXIT_STEP_UNDERFLOW
+                break
+            continue
         if code:
             break
         if adaptive:
@@ -156,6 +377,58 @@ def _branch(data, state, sign, params, limit, adaptive, cached):
                 retried = True
                 recovery = 4
                 continue
+        if near:
+            if adaptive:
+                fraction, face = _cross(
+                    state, stages, sign * h, True, lo, hi, flags, c, split, roots, -1
+                )
+                if face:
+                    _finish(state, stages, sign * h, True, fraction, face, lo, hi)
+                    return s + h * fraction, face, steps + 1, reject, calls
+            for a in range(3):
+                if flags[a]:
+                    continue
+                speed = sign * stages[end, a]
+                if (trial[a] == lo[a] and speed < 0) or (
+                    trial[a] == hi[a] and speed > 0
+                ):
+                    for i in range(9):
+                        state[i] = trial[i]
+                    return s + h, 5 - 2 * a + int(speed > 0), steps + 1, reject, calls
+        if adaptive:
+            if h < 1.0e-4 * width:
+                if window == 0:
+                    for i in range(3):
+                        anchor[i] = state[i]
+                    walked = 0.0
+                walked += h
+                window += 1
+                if window == 64:
+                    net = 0.0
+                    for i in range(3):
+                        net += (trial[i] - anchor[i]) ** 2
+                    if net < (0.05 * walked) ** 2:
+                        code = EXIT_STAGNATION
+                        break
+                    window = 0
+            else:
+                window = 0
+            cycles = (
+                _cycle_count(prev, state, trial, cycles, width)
+                if steps
+                and (
+                    stages[0, 0] * stages[end, 0]
+                    + stages[0, 1] * stages[end, 1]
+                    + stages[0, 2] * stages[end, 2]
+                )
+                < -0.999
+                else 0
+            )
+            if cycles >= 5:
+                code = EXIT_STAGNATION
+                break
+            for i in range(3):
+                prev[i] = state[i]
         for i in range(9):
             state[i] = trial[i]
             stages[0, i] = stages[end, i]
@@ -167,6 +440,8 @@ def _branch(data, state, sign, params, limit, adaptive, cached):
                 factor = min(1.2, factor)
             h = min(cap, h * (min(1.0, factor) if retried else factor))
             retried = False
+    if not code and to_face:
+        code = EXIT_MAX_LENGTH
     return s, code, steps, reject, calls
 
 
@@ -211,7 +486,8 @@ def transport_tangents(
     field,
     seeds,
     *,
-    length,
+    length=None,
+    max_length=None,
     ds,
     method="rk45",
     max_step=np.inf,
@@ -220,12 +496,16 @@ def transport_tangents(
     bmin=0.0,
     max_steps=20000,
 ):
-    """Transport a transverse frame to fixed signed arc lengths.
+    """Transport a transverse frame to physical faces or fixed arc.
 
-    A nonzero status indicates an incomplete segment. Face status means an
-    exterior trial stage, with the last accepted state retained. There is
-    no face localization or projection. Positions stay unwrapped.
+    Specify max_length for face tracing, length for fixed arc. A face code
+    always denotes a localized endpoint. Positions remain unwrapped.
     """
+    if (length is None) == (max_length is None):
+        raise ValueError("Specify exactly one of length or max_length")
+    to_face = length is None
+    if to_face:
+        length = max_length
     if method not in ("rk2", "rk45"):
         raise ValueError("Unknown method")
     if field.nodes is not None:
@@ -256,11 +536,16 @@ def transport_tangents(
         raise ValueError("Invalid seeds")
     shape = seeds.shape[:-1] + (2,)
     q = np.ascontiguousarray(seeds.reshape(-1, 3))
+    for i, g in enumerate(field.grids):
+        if not field.periods[i] and np.any((q[:, i] < g[0]) | (q[:, i] > g[-1])):
+            raise ValueError("Seed outside open grid")
+    width = min(np.diff(g).min() for g in field.grids)
     states = np.full((len(q), 2, 9), np.nan)
     arc = np.empty((len(q), 2))
     stats = np.empty((len(q), 2, 4), dtype=np.int64)
     params = np.array(
-        [length, ds, max_step, position_tol, tangent_tol, bmin], dtype=float
+        [length, ds, max_step, position_tol, tangent_tol, bmin, to_face, width],
+        dtype=float,
     )
     _batch(
         field.fields,

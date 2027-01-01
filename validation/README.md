@@ -73,3 +73,27 @@ Local and cached local runs must agree exactly. The local_vs_nodal field
 reports the relative L2 difference from the global reference. The extra
 field counts derivative volumes or axis coefficients plus any worker caches,
 excluding coordinates, common grid metadata, inputs and outputs.
+
+### Physical face and tangent study
+
+Run the following from the candidate checkout. OUT must be a dedicated
+writable directory. The scripts save point samples as NPZ files locally.
+Set CBP only if the two private Bifrost snapshots are available.
+
+```sh
+export PYTHONPATH=src:. NUMBA_THREADING_LAYER=tbb NUMBA_NUM_THREADS=18
+export OPENBLAS_NUM_THREADS=1
+export OUT="$(mktemp -d)"
+export CBP=/path/to/np3D_10G_8Mm
+python -m validation.benchmark_faces > "$OUT/second.jsonl"
+python -m validation.check_face_reference > "$OUT/continuous2.jsonl"
+python -m validation.face_convergence > "$OUT/convergence.jsonl"
+# Only for CBP
+python -m validation.face_outliers > "$OUT/outliers.jsonl"
+```
+
+The first script compares each gradient model with a stricter integration
+of the same model. The second uses independent DOP853 events on the
+continuous 14-null model. The third checks mesh refinement and compares
+CBP footpoints with the position-only tracer. The last audits evolved
+snapshot outliers. Do not mix the references when interpreting errors.

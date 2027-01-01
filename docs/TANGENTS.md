@@ -1,7 +1,7 @@
-# Experimental fixed-arc tangent transport
+# Experimental tangent transport to physical boundaries
 
-This experiment isolates the transport error from face localization. It
-does not compute Q. Import directly from the experimental submodule.
+This module evolves a position and two tangents to a physical boundary
+or a fixed arc. It does not compute Q. Import directly from the experimental submodule.
 
 ```python
 from fieldline_tracing_proto import FieldGradientInterpolator
@@ -12,10 +12,10 @@ field = FieldGradientInterpolator(
     periodic_x=True, periodic_y=True, period=(32., 32., 0.),
 )
 r = transport_tangents(
-    field, seeds, length=2., ds=0.025, method="rk45",
+    field, seeds, max_length=70., ds=0.025, method="rk45",
     max_step=0.1, position_tol=5e-8, tangent_tol=1e-5,
 )
-valid = (r.status == 0).all(axis=-1)
+valid = ((r.status >= 1) & (r.status <= 6)).all(axis=-1)
 ```
 
 With b = B/|B| and J the supplied field Jacobian, evolve position
@@ -30,12 +30,36 @@ This is the Cartesian fixed-arc part of [Scott, Pontin and Hornig
 Seeds have shape (..., 3). The branch dimension is ordered minus, plus.
 Positions have shape (..., 2, 3) and tangents (..., 2, 2, 3) with U and V
 stored as rows. Per-branch diagnostics are length, status, steps, rejected
-and nfev. Position stays unwrapped. Only status zero means completion.
-A face code (1 through 6) indicates an exterior evaluation. The returned
-position is the last accepted state, not a localized footpoint. Other
-codes follow the tracer's weak-field, nonfinite, step and attempt limits.
-Use seeds with sufficient clearance from open boundaries. No dense events,
-period-two detection, rescaling of large tangents or face projection yet.
+and nfev. Position stays unwrapped. Choose one stopping rule.
+
+- Use max_length for physical boundaries with a finite arc budget. Codes
+  1/2, 3/4 and 5/6 denote lower/upper z, y and x. Code 11 indicates an
+  exhausted length budget. Periodic axes never generate a face exit.
+- Use length for fixed-arc runs. Status zero means that arc was reached.
+  Earlier physical exits return face codes and localized states.
+
+Face codes are unsigned in both branches. A start pointing out of the box
+has zero arc. Tangential starts use the tracer's one-sided curvature test.
+RK2 evaluates its quadratic continuous extension at the first outward root.
+RK45 uses the quartic Dormand–Prince extension for internal excursions.
+An exterior stage triggers a trial in the face-normal coordinate. All six
+tangent components are integrated to the same face and the normal slot
+tracks arc. Failed error, monotonicity at stages or competing-face checks
+trigger shorter steps. A normal speed below 1e-12 also triggers subdivision.
+Choose a finite max_step to resolve fine structures and grazing events.
+
+Tangents are unprojected variations at the terminal arc. The surface
+projection of W along b would be W - b (n · W)/(n · b) for a transversal
+hit. Flag grazing hits and edges separately before using a surface map.
+A face code alone does not establish that the map is well conditioned.
+
+Exclude incomplete branches. Status 7 indicates a step limit, 8 a weak
+field, 9 a nonfinite value, 12 underflow, 13 too many attempts, and 14
+stagnation. The latter includes repeated two-step reversals and groups of
+64 tiny steps (each below 1e-4 of minimum mesh spacing) with net progress
+below 5 percent of the accumulated arc. This heuristic may also flag
+extremely small closed orbits. It does not certify a magnetic null.
+Large tangents are not rescaled. Check convergence near separatrices.
 
 Use cell, nodal_local or nodal_local_cached with matching field layouts and
 dtypes. Local gradients need only axis coefficients and optional 576-byte
