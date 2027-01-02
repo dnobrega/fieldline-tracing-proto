@@ -78,3 +78,45 @@ From the checkout, set PYTHONPATH=src:. and run
 `python -m validation.check_tangent_reference` and
 `python -m validation.benchmark_tangents`. Set CBP to the snapshot
 directory to include the 32 Mm Bifrost data. Results are JSON lines.
+
+## Experimental squashing factors
+
+Use the field and seeds above. A single bidirectional transport supplies
+both projections, independently of the shape or spacing of the seeds.
+
+```python
+from fieldline_tracing_proto.squashing import squashing_factors, project_squashing
+
+a = project_squashing(field, r)  # reuse a previous boundary transport
+a = squashing_factors(field, seeds, ds=0.0125, max_step=0.05,
+                      max_length=70., position_tol=5e-9, tangent_tol=1e-6,
+                      max_steps=150000)
+Q, Q_perp = a.q, a.q_perp
+```
+
+Following [Scott, Pontin & Hornig (2017)](https://doi.org/10.3847/1538-4357/aa8a64),
+project each endpoint pair U,V along the unit field b onto the physical
+face for Q, or onto the plane normal to b for Q_perp. The seed plane only
+samples the result. For either projection, divide the squared Frobenius
+norm of U+ ⊗ V− − V+ ⊗ U− by the product of the two unsigned projected
+areas. We evaluate areas directly from transported vectors, without
+assuming exact magnetic flux conservation. The diagnostic flux_error is
+the absolute difference of signed transverse areas times local field
+magnitudes, divided by the larger absolute flux. It is not an error bound.
+
+Both factors require two face hits. Inspect status for incomplete traces.
+NaN also marks weak fields and numerically singular projected frames.
+Q is masked at edges and when |b · n| <= grazing_tol (default 1e-10).
+Q_perp can still describe the transverse deformation there. Test
+convergence before interpreting extreme values. No tangent rescaling
+occurs during transport. Endpoint scaling cancels in the ratio.
+
+Batch processing defaults to 16384 seeds. Output costs 28 bytes per seed
+including two int16 statuses. For large volumes stream slabs of seeds and
+write each result to disk before generating the next slab.
+
+For the initial 32 Mm CBP run, set CBP to the snapshot directory and OUT
+to the output directory. With bifrost_proto and matplotlib installed, run
+`PYTHONPATH=src:. python -m validation.cbp_q`. The two NPZ files include
+coordinates, factors, flux_error and status. Arrays use image row, column
+order (y,x) or (z,x). Printed percentiles are 50, 95, 99 and 100.
