@@ -120,3 +120,36 @@ to the output directory. With bifrost_proto and matplotlib installed, run
 `PYTHONPATH=src:. python -m validation.cbp_q`. The two NPZ files include
 coordinates, factors, flux_error and status. Arrays use image row, column
 order (y,x) or (z,x). Printed percentiles are 50, 95, 99 and 100.
+
+## RK45 rejection diagnostics
+
+Pass an optional accumulator to either transport_tangents or squashing_factors.
+Create a fresh instance per snapshot. Sequential calls add to its totals,
+including both directions and all blocks. Do not share it between concurrent calls.
+
+```python
+from fieldline_tracing_proto.tangents import RK45Diagnostics
+from fieldline_tracing_proto.squashing import squashing_factors
+
+d = RK45Diagnostics()
+result = squashing_factors(field, seeds, diagnostics=d, ds=0.0125,
+                           max_step=0.05, max_length=70.,
+                           position_tol=5e-9, tangent_tol=1e-6,
+                           max_steps=150000)
+print(d)
+print(d.rejected / max(1, d.accepted + d.rejected))
+```
+
+Each rejected attempt belongs to exactly one category. For ordinary steps,
+position_only, tangents_only and both indicate which groups exceeded their
+respective tolerances. The same names prefixed with face_ describe terminal
+steps in the normal coordinate, where arc replaces the normal position.
+face_other covers all remaining face retries, including geometry, stage
+failures and competing faces. A successful terminal step counts as accepted.
+An attempt in both would still fail if only one tolerance were relaxed.
+The counters describe the actual trials, not predictions for other settings.
+
+When enabled the accumulator uses seven int64 counters per seed in the
+current block (896 KiB for 16384 seeds). No additional grid arrays are needed.
+To reproduce the CBP comparison with bifrost_proto, set CBP to the simulation
+directory and run `PYTHONPATH=src:. python -m validation.cbp_rejections`.

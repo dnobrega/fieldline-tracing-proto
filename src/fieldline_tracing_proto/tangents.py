@@ -21,6 +21,33 @@ from .grid import (
 
 
 @dataclass
+class RK45Diagnostics:
+    """Cumulative totals over both branches and all blocks, for sequential use."""
+
+    accepted: int = 0
+    nfev: int = 0
+    position_only: int = 0
+    tangents_only: int = 0
+    both: int = 0
+    face_position_only: int = 0
+    face_tangents_only: int = 0
+    face_both: int = 0
+    face_other: int = 0
+
+    @property
+    def rejected(self):
+        return (
+            self.position_only
+            + self.tangents_only
+            + self.both
+            + self.face_position_only
+            + self.face_tangents_only
+            + self.face_both
+            + self.face_other
+        )
+
+
+@dataclass
 class TangentResult:
     """Final states in (-,+) order. Codes 1 through 6 are physical faces."""
 
@@ -166,7 +193,7 @@ def _normal(
         or dq * sign * k1[axis] <= 0
         or abs(dq / k1[axis]) > 1.5 * h
     ):
-        return 0.0, 0
+        return 0.0, 0, 6
     K = np.empty((7, 9))
     q = np.empty(9)
     arc = 0.0
@@ -190,28 +217,31 @@ def _normal(
                 else:
                     q[i] = state[i] + dq * v
                 if not np.isfinite(q[i]):
-                    return 0.0, stage - 1
+                    return 0.0, stage - 1, 6
             if _rhs(data, q, K[stage], cache, last, b, j, False, params[5]):
-                return 0.0, stage
+                return 0.0, stage, 6
         normal = K[stage, axis]
         if abs(normal) < 1.0e-12 or normal * k1[axis] <= 0:
-            return 0.0, stage
+            return 0.0, stage, 6
         for i in range(9):
             K[stage, i] = (sign if i == axis else K[stage, i]) / normal
     if not 0 < arc <= h:
-        return 0.0, 6
+        return 0.0, 6, 6
+    mask = 0
     for i in range(9):
         v = 0.0
         for r in range(7):
             v += _DP_E[r] * K[r, i]
         tol = params[3] if i < 3 else params[4] * max(1.0, abs(state[i]), abs(q[i]))
         if not abs(dq * v) <= tol:
-            return 0.0, 6
+            mask |= 1 if i < 3 else 2
+    if mask:
+        return 0.0, 6, 2 + mask
     if _cross(state, K, dq, True, lo, hi, flags, c, split, roots, axis)[1]:
-        return 0.0, 6
+        return 0.0, 6, 6
     for i in range(9):
         state[i] = q[i]
-    return arc, 6
+    return arc, 6, 6
 
 
 @njit(cache=True)
@@ -223,7 +253,7 @@ def _any_face(state, lo, hi, flags):
 
 
 @njit(cache=True)
-def _branch(data, state, sign, params, limit, adaptive, cached):
+def _branch(data, state, sign, params, limit, adaptive, cached, counts):
     length, ds, cap, pos_tol, tan_tol, bmin, to_face, width = params
     fs, _, _, g, p, u, inv, t, _, _, _ = data
     lo = (g[0][0], g[1][0], g[2][0])
@@ -326,7 +356,7 @@ def _branch(data, state, sign, params, limit, adaptive, cached):
                 return s, code, steps, reject, calls
             # An exterior stage is not by itself a physical exit.
             if adaptive:
-                arc, n = _normal(
+                arc, n, reason = _normal(
                     data,
                     state,
                     stages[0],
@@ -348,6 +378,8 @@ def _branch(data, state, sign, params, limit, adaptive, cached):
                 calls += n
                 if arc > 0:
                     return s + arc, code, steps + 1, reject, calls
+                if counts is not None:
+                    counts[reason] += 1
             code = 0
             reject += 1
             h *= 0.5
@@ -359,8 +391,11 @@ def _branch(data, state, sign, params, limit, adaptive, cached):
         if code:
             break
         if adaptive:
-            err = 0.0
+            err = pos_err = 0.0
             for i in range(9):
+                if counts is not None and i == 3:
+                    pos_err = err
+                    err = 0.0
                 v = 0.0
                 for k in range(7):
                     v += _DP_E[k] * stages[k, i]
@@ -370,8 +405,14 @@ def _branch(data, state, sign, params, limit, adaptive, cached):
                     else tan_tol * max(1.0, abs(state[i]), abs(trial[i]))
                 )
                 err = max(err, abs(h * v) / tol)
+            if counts is not None:
+                tan_err = err
+                err = max(pos_err, tan_err)
             factor = 5.0 if err == 0 else min(5.0, max(0.2, 0.9 * err ** (-0.2)))
             if err > 1.0:
+                if counts is not None:
+                    reason = (1 if pos_err > 1.0 else 0) + (2 if tan_err > 1.0 else 0)
+                    counts[reason - 1] += 1
                 h *= factor
                 reject += 1
                 retried = True
@@ -466,6 +507,7 @@ def _batch(
     states,
     arc,
     stats,
+    counts,
 ):
     for n in prange(len(seeds)):
         data = fs, fy, fz, g, p, u, inv, t, cx, cy, cz
@@ -473,7 +515,14 @@ def _batch(
             for i in range(3):
                 states[n, d, i] = seeds[n, i]
             length, code, steps, reject, calls = _branch(
-                data, states[n, d], 2 * d - 1, params, limit, adaptive, cached
+                data,
+                states[n, d],
+                2 * d - 1,
+                params,
+                limit,
+                adaptive,
+                cached,
+                None if counts is None else counts[n],
             )
             arc[n, d] = length
             stats[n, d, 0] = code
@@ -495,12 +544,17 @@ def transport_tangents(
     tangent_tol=1.0e-5,
     bmin=0.0,
     max_steps=20000,
+    diagnostics=None,
 ):
     """Transport a transverse frame to physical faces or fixed arc.
 
     Specify max_length for face tracing, length for fixed arc. A face code
     always denotes a localized endpoint. Positions remain unwrapped.
     """
+    if diagnostics is not None and (
+        method != "rk45" or not isinstance(diagnostics, RK45Diagnostics)
+    ):
+        raise ValueError("Use RK45Diagnostics with rk45")
     if (length is None) == (max_length is None):
         raise ValueError("Specify exactly one of length or max_length")
     to_face = length is None
@@ -547,6 +601,7 @@ def transport_tangents(
         [length, ds, max_step, position_tol, tangent_tol, bmin, to_face, width],
         dtype=float,
     )
+    counts = None if diagnostics is None else np.zeros((len(q), 7), dtype=np.int64)
     _batch(
         field.fields,
         field.y_first,
@@ -565,7 +620,21 @@ def transport_tangents(
         states,
         arc,
         stats,
+        counts,
     )
+    if diagnostics is not None:
+        totals = counts.sum(axis=0)
+        if totals.sum() != stats[:, :, 2].sum():
+            raise RuntimeError("Unclassified RK45 rejection")
+        diagnostics.accepted += int(stats[:, :, 1].sum())
+        diagnostics.nfev += int(stats[:, :, 3].sum())
+        diagnostics.position_only += int(totals[0])
+        diagnostics.tangents_only += int(totals[1])
+        diagnostics.both += int(totals[2])
+        diagnostics.face_position_only += int(totals[3])
+        diagnostics.face_tangents_only += int(totals[4])
+        diagnostics.face_both += int(totals[5])
+        diagnostics.face_other += int(totals[6])
     return TangentResult(
         states[:, :, :3].reshape(shape + (3,)),
         states[:, :, 3:].reshape(shape + (2, 3)),
